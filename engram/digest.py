@@ -33,13 +33,13 @@ def _safe_text(text: str) -> str:
     return " ".join("".join(pieces).translate(_PUNCTUATION).split())
 
 
-def _focus_bullets(horizon: str) -> Iterator[str]:
-    """Use Active Focus from structured horizons, or visible bullets from an unsectioned note."""
+def _focus_bullets(compass: str) -> Iterator[str]:
+    """Use Active Focus from structured compass notes, or visible bullets from an unsectioned note."""
     fence = ""
     sectioned = False
     in_focus = False
     unsectioned = []
-    for line in re.sub(r"<!--.*?(?:-->|\Z)", "", horizon, flags=re.DOTALL).splitlines():
+    for line in re.sub(r"<!--.*?(?:-->|\Z)", "", compass, flags=re.DOTALL).splitlines():
         stripped = line.strip()
         if fence:
             if stripped.startswith(fence) and not stripped.strip(fence[0]):
@@ -121,7 +121,7 @@ def build_digest(orientation: dict, *, max_lines: int = 20, max_bytes: int = 120
         if parts:
             add(label + ", ".join(parts))
 
-    counts = f"Active docs: {orientation['total_active_docs']}, pending captures: {orientation['pending_count']}"
+    counts = f"Active memories: {orientation['total_active_memories']}, fresh traces: {orientation['fresh_count']}"
     counts_size = len(counts.encode("utf-8")) + 1
     if remaining < counts_size:
         add(_safe_text(title))
@@ -129,12 +129,12 @@ def build_digest(orientation: dict, *, max_lines: int = 20, max_bytes: int = 120
         if max_lines > 1:
             add(_shorten_text(_safe_text(title), min(max_bytes // 4, remaining - counts_size - 1)))
         add(counts)
-    for key, label in (("models", "Models: "), ("workflows", "Workflows: ")):
+    for key, label in (("lenses", "Lenses: "), ("workflows", "Workflows: ")):
         ids_line(label, (row["id"] for row in orientation[key]), ceiling=max_bytes // 4)
-    # Reserve space for domains when HORIZON contains many long focus bullets.
+    # Reserve space for domains when COMPASS contains many long focus bullets.
     focus_bytes = remaining // 2 if orientation["domains"] else remaining
     focus_lines = (max_lines - len(lines) + 1) // 2 if orientation["domains"] else max_lines - len(lines)
-    for bullet in _focus_bullets(orientation["horizon"]):
+    for bullet in _focus_bullets(orientation["compass"]):
         if focus_lines <= 0:
             break
         excerpt = _shorten_text(bullet, focus_bytes - 3)
@@ -149,7 +149,7 @@ def build_digest(orientation: dict, *, max_lines: int = 20, max_bytes: int = 120
         name = _safe_text(domain["domain"])
         if not name:
             continue
-        label = f"{name}: {domain['active_docs']} active"
+        label = f"{name}: {domain['active_memories']} active"
         before = len(lines)
         ids_line(label + ", recent: ", domain["recent"], ceiling=remaining)
         if len(lines) == before:

@@ -15,7 +15,6 @@ import unicodedata
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -25,7 +24,7 @@ from .types import (
     VALID_MODES,
     VALID_STAKES,
     CaptureKind,
-    CaptureRecord,
+    TraceRecord,
     DocRecord,
     Mode,
     ScanError,
@@ -33,16 +32,15 @@ from .types import (
 )
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-WIKILINK_RE = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]")
+WIKILINK_RE = re.compile(r"\[\[([^][|#\r\n]+)((?:[|#][^\]\r\n]*)?)\]\]")
 HISTORY_HEADING_RE = re.compile(r"^##\s+(?:History|Superseded)\b", re.IGNORECASE)
 LEVEL2_HEADING_RE = re.compile(r"^##\s+")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|\x7e{3,})(.*)$")
 QUOTE_PREFIX_RE = re.compile(r" {0,3}> ?")
 CONTAINER_RE = re.compile(r" {0,3}(?:(?P<quote>> ?)|(?:[-+*]|[0-9]{1,9}[.)])(?: {1,4}(?! )| ))")
-HTML_CODE_START_RE = re.compile(r"^ {0,3}<(?:pre|code)(?=[\s/>]|$)", re.IGNORECASE)
 
-ALLOWED_ROOT_FILES = frozenset({"HORIZON.md", "MAP.md", ".gitignore"})
-ALLOWED_ROOT_DIRS = frozenset({"nodes", "models", "captures", "archive", ".index", ".git"})
+ALLOWED_ROOT_FILES = frozenset({"COMPASS.md", "ATLAS.md", ".gitignore"})
+ALLOWED_ROOT_DIRS = frozenset({"memories", "lenses", "traces", "dormant", ".index", ".git"})
 MIGRATION_MARKER = ".engram-migration-recovery.json"
 
 
@@ -285,42 +283,15 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
     return meta, body
 
 
-class _HTMLCodeBlock(HTMLParser):
-    """Track only pre/code tag boundaries, including quoted attributes."""
+class _MarkdownBlocks:
+    """Track indentation and fence openings within the current quote/list."""
 
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=False)
-        self.tags: list[str] = []
-        self.started = False
+    def __init__(self):
+        self.containers: list[int] = []  # Zero for a quote, otherwise the list content indent.
+        self.opening = ""
 
-    def set_cdata_mode(self, elem: str, *, escapable: bool = False) -> None:
-        """Keep the enclosing pre/code end tag visible inside raw-text examples."""
-
-    def handle_starttag(self, tag, attrs):
-        if tag in ("pre", "code"):
-            self.started = True
-            self.tags.append(tag)
-
-    def handle_endtag(self, tag):
-        if tag in self.tags:
-            while self.tags.pop() != tag:
-                pass
-
-    def consume(self, line: str) -> bool:
-        # In ordinary HTML these declarations are bogus comments. Older
-        # HTMLParser versions raise on unknown SGML marked sections instead.
-        self.feed(line.replace("<![", "<! ") + "\n")
-        return bool(self.tags) or not self.started
-
-
-def iter_markdown_lines(body: str) -> Iterator[tuple[str, bool]]:
-    """Yield original lines, marking code and display math as literal text."""
-    # A quote continues with another '>'. A list continues at its content column.
-    containers: list[int] = []  # zero for a quote, positive indentation for a list
-    opening = ""
-    html_block = None
-    for line in body.splitlines():
-        content = line.expandtabs(4)
+    @staticmethod
+    def continued(content: str, containers: list[int]) -> tuple[int, int]:
         pos = 0
         for depth, width in enumerate(containers):
             if width:
@@ -335,47 +306,53 @@ def iter_markdown_lines(body: str) -> Iterator[tuple[str, bool]]:
                 if quote:
                     pos = quote.end()
                     continue
-            del containers[depth:]
-            opening = ""
-            html_block = None
-            break
+            return pos, depth
+        return pos, len(containers)
 
-        if html_block is not None:
-            if not html_block.consume(content[pos:]):
-                html_block = None
-            yield line, True
-            continue
-        if opening:
-            tail = content[pos:]
-            if opening == "$$":
-                closed = tail.strip() == opening
+    def content(self, line: str) -> tuple[str, bool]:
+        content = line.expandtabs(4)
+        pos, depth = self.continued(content, self.containers)
+        changed = depth < len(self.containers)
+        if changed:
+            del self.containers[depth:]
+            self.opening = ""
+        if not self.opening:
+            while prefix := CONTAINER_RE.match(content, pos):
+                self.containers.append(0 if prefix["quote"] else prefix.end() - pos)
+                pos = prefix.end()
+                changed = True
+        return content[pos:], changed
+
+    @staticmethod
+    def fence(tail: str) -> str:
+        if tail.strip() == "$$":
+            return "$$"
+        match = FENCE_RE.match(tail)
+        return match[1] if match and (match[1][0] != "`" or "`" not in match[2]) else ""
+
+    def is_literal(self, line: str) -> bool:
+        tail, _ = self.content(line)
+        if self.opening:
+            if self.opening == "$$":
+                closed = tail.strip() == self.opening
             else:
                 match = FENCE_RE.match(tail)
-                closed = match and match[1].startswith(opening) and not match[2].strip()
+                closed = match and match[1].startswith(self.opening) and not match[2].strip()
             if closed:
-                opening = ""
-            yield line, True
-            continue
+                self.opening = ""
+            return True
 
-        while prefix := CONTAINER_RE.match(content, pos):
-            containers.append(0 if prefix["quote"] else prefix.end() - pos)
-            pos = prefix.end()
-        tail = content[pos:]
         if tail.startswith("    "):
-            yield line, True
-            continue
-        if HTML_CODE_START_RE.match(tail):
-            block = _HTMLCodeBlock()
-            if block.consume(tail):
-                html_block = block
-            yield line, True
-            continue
-        if tail.strip() == "$$":
-            opening = "$$"
-        elif match := FENCE_RE.match(tail):
-            if match[1][0] != "`" or "`" not in match[2]:
-                opening = match[1]
-        yield line, bool(opening)
+            return True
+        self.opening = self.fence(tail)
+        return bool(self.opening)
+
+
+def iter_markdown_lines(body: str) -> Iterator[tuple[str, bool]]:
+    # A heading or list marker has meaning only at a nonliteral line start.
+    for line, parts in _markdown_rows(body):
+        first_literal = next((literal for part, literal in parts if part.strip()), False)
+        yield line, first_literal
 
 
 def split_active_and_history(body: str) -> tuple[str, str]:
@@ -396,26 +373,146 @@ def split_active_and_history(body: str) -> tuple[str, str]:
     return "\n".join(active_lines).lstrip("\n").rstrip(), "\n".join(history_lines).lstrip("\n").rstrip()
 
 
+def is_markdown_escaped(text: str, position: int) -> bool:
+    start = position
+    while start and text[start - 1] == "\\":
+        start -= 1
+    return (position - start) % 2 == 1
+
+
+_INLINE_MARK = re.compile(r"`+|\$\$|<!--|<(?:pre|code)(?=[\s/>])", re.I)
+_INLINE_DELIMITER = re.compile(r"`+|\$\$")
+_ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+_HTML_TAG = re.compile(r"""<(/?)([a-z][a-z0-9:_-]*)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>""", re.I)
+_HTML_TOKEN = re.compile(r"<!--(?:[\s\S]*?-->|[\s\S]*\Z)|" + _HTML_TAG.pattern, re.I)
+
+
+def _paired_delimiters(text: str) -> dict[int, int]:
+    # Tokenize delimiters independently: a code span may contain HTML tokens and
+    # its closing backtick can even occur inside an apparent HTML attribute.
+    openers: dict[str, int] = {}
+    ends: dict[int, int] = {}
+    layout = _MarkdownBlocks()
+    offset = 0
+    for raw in text.splitlines(keepends=True):
+        tail, changed = layout.content(raw.rstrip("\r\n"))
+        heading = _ATX_HEADING.match(tail)
+        # Look only for block boundaries. A fence inside a comment must not
+        # leave this lookahead in fence mode after the comment has closed.
+        boundary = not tail.strip() or tail.startswith("    ") or layout.fence(tail)
+        if boundary or changed or heading:
+            openers.clear()
+        if not boundary:
+            for mark in _INLINE_DELIMITER.finditer(raw):
+                value = mark[0]
+                escaped = is_markdown_escaped(raw, mark.start())
+                if value in openers and (value != "$$" or not escaped):
+                    ends[openers.pop(value)] = offset + mark.end()
+                if not escaped:
+                    openers[value] = offset + mark.start()
+        if heading:
+            openers.clear()
+        offset += len(raw)
+    return ends
+
+
+def _html_end(text: str, start: int) -> int | None:
+    tag = _HTML_TAG.match(text, start)
+    if tag is None:
+        return None
+    if tag[0].endswith("/>"):
+        return tag.end()
+    stack = [tag[2].lower()]
+    for token in _HTML_TOKEN.finditer(text, tag.end()):
+        name = (token[2] or "").lower()
+        if name not in {"pre", "code"}:
+            continue
+        if token[1]:
+            if name in stack:
+                while stack.pop() != name:
+                    pass
+                if not stack:
+                    return token.end()
+        elif not token[0].endswith("/>"):
+            stack.append(name)
+    return len(text)
+
+
+def _markdown_rows(text: str) -> Iterator[tuple[str, list[tuple[str, bool]]]]:
+    """Classify source ranges once for link, history and deduplication readers."""
+    blocks = _MarkdownBlocks()
+    pairs = _paired_delimiters(text)
+    offset = protected_until = 0
+    protected_containers: list[int] = []
+    for line, raw in zip(text.splitlines(), text.splitlines(keepends=True), strict=True):
+        stop = offset + len(raw)
+        if offset < protected_until and protected_containers:
+            _, remaining = blocks.continued(line.expandtabs(4), protected_containers)
+            if remaining < len(protected_containers):
+                protected_until = offset
+        if offset >= protected_until and blocks.is_literal(line):
+            yield line, [(raw, True)]
+            offset = stop
+            continue
+        parts = []
+        pos = offset
+        if pos < protected_until:
+            pos = min(stop, protected_until)
+            parts.append((text[offset:pos], True))
+        plain = pos
+        while mark := _INLINE_MARK.search(text, pos, stop):
+            pos = mark.end()
+            if is_markdown_escaped(text, mark.start()):
+                continue
+            if mark[0] == "<!--":
+                close = text.find("-->", pos)
+                end = len(text) if close < 0 else close + 3
+            elif mark[0].startswith("<"):
+                end = _html_end(text, mark.start())
+            else:
+                end = pairs.get(mark.start())
+            if end is None:
+                continue
+            if plain < mark.start():
+                parts.append((text[plain:mark.start()], False))
+            protected_until = end
+            protected_containers = blocks.containers.copy() if end > stop and mark[0].startswith("<") else []
+            pos = min(stop, end)
+            parts.append((text[mark.start():pos], True))
+            plain = pos
+        if plain < stop:
+            parts.append((text[plain:stop], False))
+        yield line, parts
+        offset = stop
+
+
+def iter_markdown_segments(text: str) -> Iterator[tuple[str, bool]]:
+    for _, parts in _markdown_rows(text):
+        yield from parts
+
+
 def extract_wikilinks(text: str) -> tuple[str, ...]:
-    seen: list[str] = []
-    for match in WIKILINK_RE.finditer(text):
-        target = match.group(1).strip().removesuffix(".md")
-        if target and target not in seen:
-            seen.append(target)
-    return tuple(seen)
+    targets = {}
+    for part, literal in iter_markdown_segments(text):
+        if not literal:
+            for match in WIKILINK_RE.finditer(part):
+                target = match[1].strip().removesuffix(".md")
+                if target and not is_markdown_escaped(part, match.start()):
+                    targets[target] = None
+    return tuple(targets)
 
 
-def doc_id_from_rel_path(rel: Path) -> tuple[str, str, str]:
+def memory_id_from_rel_path(rel: Path) -> tuple[str, str, str]:
     parts = rel.with_suffix("").parts
-    if parts[0] == "nodes" and len(parts) == 3:
-        return f"{parts[1]}/{parts[2]}", "node", parts[1]
-    if parts[0] == "models" and len(parts) == 2:
-        return f"models/{parts[1]}", "model", "models"
-    if parts[0] == "archive":
+    if parts[0] == "memories" and len(parts) == 3:
+        return f"{parts[1]}/{parts[2]}", "memory", parts[1]
+    if parts[0] == "lenses" and len(parts) == 2:
+        return f"lenses/{parts[1]}", "lens", "lenses"
+    if parts[0] == "dormant":
         inner = "/".join(parts[1:])
-        domain = parts[2] if len(parts) >= 4 else (parts[1] if len(parts) >= 2 else "archive")
-        return f"archive/{inner}", "archive", domain
-    return "/".join(parts), "node", parts[0]
+        domain = parts[2] if len(parts) >= 4 else (parts[1] if len(parts) >= 2 else "dormant")
+        return f"dormant/{inner}", "dormant", domain
+    return "/".join(parts), "memory", parts[0]
 
 
 class VaultBoundaryError(PermissionError):
@@ -467,7 +564,7 @@ def open_vault_dir(vault_path: Path, directory: Path, *, create: bool = False) -
 
 
 @contextmanager
-def vault_generation_lock(vault_path: Path, *, exclusive: bool = False) -> Iterator[int]:
+def vault_generation_lock(vault_path: Path, *, exclusive: bool = False, allow_previous_layout: bool = False) -> Iterator[int]:
     """Keep multi-entry scans consistent with migration, without creating a lock file."""
     with open_vault_dir(vault_path, vault_path) as fd:
         fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
@@ -479,6 +576,12 @@ def vault_generation_lock(vault_path: Path, *, exclusive: bool = False) -> Itera
             raise MigrationRecoveryRequired(
                 f"Vault migration requires recovery. Backup location is recorded in {vault_path / MIGRATION_MARKER}."
             )
+        if not allow_previous_layout and any(
+            name in {"nodes", "captures", "models", "archive"} or
+            (name.endswith(".md") and name[:-3] in {"HORIZON", "MAP"})
+            for name in os.listdir(fd)
+        ):
+            raise MigrationRecoveryRequired("Migrate the vault layout to v6 before opening it with this engine.")
         yield fd
 
 
@@ -608,15 +711,15 @@ def safe_read_text(vault_path: Path, path: Path) -> str:
     return raw
 
 
-def load_doc(vault_path: Path, path: Path, *, expected_stamp: str | None = None,
+def load_memory(vault_path: Path, path: Path, *, expected_stamp: str | None = None,
              exact_spelling: bool = False) -> DocRecord:
     rel = path.relative_to(vault_path)
     raw, stat = safe_read_text_with_stat(vault_path, path, expected_stamp=expected_stamp, exact_spelling=exact_spelling)
     meta, body = parse_frontmatter(raw)
-    doc_id, scope, domain = doc_id_from_rel_path(rel)
+    memory_id, scope, domain = memory_id_from_rel_path(rel)
     active_body, history_body = split_active_and_history(body)
-    status = "archived" if scope == "archive" or meta.get("status") == "archived" else "active"
-    kind = str(meta.get("kind") or ("model" if scope == "model" else "entity"))
+    status = "dormant" if scope == "dormant" or meta.get("status") == "dormant" else "active"
+    kind = str(meta.get("kind") or ("lens" if scope == "lens" else "entity"))
     title = str(meta.get("title") or path.stem)
     summary = str(meta.get("summary") or "")
     updated = str(meta.get("updated") or "")
@@ -643,7 +746,7 @@ def load_doc(vault_path: Path, path: Path, *, expected_stamp: str | None = None,
     else:
         embed_basis = f"{title}\n{summary}\n{active_body}"
     return DocRecord(
-        id=doc_id,
+        id=memory_id,
         rel_path=rel.as_posix(),
         scope=scope,  # type: ignore[arg-type]
         domain=domain,
@@ -739,13 +842,13 @@ def _scan_paths(
     return dict(sorted(paths.items())), errors
 
 
-def scan_index_files(vault_path: Path, *, include_captures: bool = True) -> tuple[dict[str, str], list[ScanError]]:
+def scan_index_files(vault_path: Path, *, include_traces: bool = True) -> tuple[dict[str, str], list[ScanError]]:
     """Stat visible index inputs in the same order used by the full parsers."""
     files: dict[str, str] = {}
     errors: list[ScanError] = []
-    buckets = ("nodes", "models", "archive") + (("captures/inbox",) if include_captures else ())
+    buckets = ("memories", "lenses", "dormant") + (("traces/fresh",) if include_traces else ())
     for bucket in buckets:
-        capture = bucket == "captures/inbox"
+        capture = bucket == "traces/fresh"
         paths, blocked = _scan_paths(vault_path, vault_path / bucket, ".json" if capture else ".md",
                                      recursive=not capture)
         errors.extend(blocked)
@@ -754,33 +857,33 @@ def scan_index_files(vault_path: Path, *, include_captures: bool = True) -> tupl
     return files, errors
 
 
-def scan_docs_with_errors(vault_path: Path) -> tuple[list[DocRecord], list[ScanError]]:
-    docs: list[DocRecord] = []
+def scan_memories_with_errors(vault_path: Path) -> tuple[list[DocRecord], list[ScanError]]:
+    memories: list[DocRecord] = []
     errors: list[ScanError] = []
-    for name in ("nodes", "models", "archive"):
+    for name in ("memories", "lenses", "dormant"):
         paths, blocked = _scan_paths(vault_path, vault_path / name, ".md", recursive=True)
         errors.extend(blocked)
         for path in paths:
             try:
-                docs.append(load_doc(vault_path, path))
+                memories.append(load_memory(vault_path, path))
             except (UnicodeDecodeError, OSError) as exc:
-                code = "BAD_DOC" if isinstance(exc, UnicodeDecodeError) else "INSPECTION_BLOCKED"
+                code = "BAD_MEMORY" if isinstance(exc, UnicodeDecodeError) else "INSPECTION_BLOCKED"
                 errors.append(ScanError(path=path.relative_to(vault_path).as_posix(),
                                         detail=f"{type(exc).__name__}: {exc}", code=code))
-    return docs, errors
+    return memories, errors
 
 
-def scan_docs(vault_path: Path) -> list[DocRecord]:
-    docs, _ = scan_docs_with_errors(vault_path)
-    return docs
+def scan_memories(vault_path: Path) -> list[DocRecord]:
+    memories, _ = scan_memories_with_errors(vault_path)
+    return memories
 
 
-def load_capture(vault_path: Path, path: Path, *, expected_stamp: str | None = None) -> CaptureRecord:
+def load_trace(vault_path: Path, path: Path, *, expected_stamp: str | None = None) -> TraceRecord:
     raw, stat = safe_read_text_with_stat(vault_path, path, expected_stamp=expected_stamp)
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid capture file: {exc}") from exc
+        raise ValueError(f"Invalid trace file: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"Capture JSON must be an object, got {type(data).__name__}")
     text_val = data.get("text")
@@ -793,10 +896,10 @@ def load_capture(vault_path: Path, path: Path, *, expected_stamp: str | None = N
         entities = tuple(str(e).strip() for e in entities_raw if str(e).strip())
     else:
         entities = ()
-    capture_id = str(data.get("capture_id") or path.stem)
+    trace_id = str(data.get("trace_id") or path.stem)
     embed_basis = f"{text}\n{' '.join(entities)}".strip()
-    return CaptureRecord(
-        capture_id=capture_id,
+    return TraceRecord(
+        trace_id=trace_id,
         rel_path=rel,
         created_at=str(data.get("created_at") or ""),
         actor=str(data.get("actor") or "unknown"),
@@ -815,35 +918,35 @@ def load_capture(vault_path: Path, path: Path, *, expected_stamp: str | None = N
 
 def load_index_file(
     vault_path: Path, rel: str, *, expected_stamp: str | None = None,
-) -> tuple[DocRecord | CaptureRecord | None, ScanError | None]:
-    capture = rel.startswith("captures/inbox/")
+) -> tuple[DocRecord | TraceRecord | None, ScanError | None]:
+    capture = rel.startswith("traces/fresh/")
     try:
         path = vault_path / rel
-        loader = load_capture if capture else load_doc
+        loader = load_trace if capture else load_memory
         return loader(vault_path, path, expected_stamp=expected_stamp), None
     except OSError as exc:
         return None, ScanError(path=rel, detail=f"{type(exc).__name__}: {exc}", code="INSPECTION_BLOCKED")
     except ValueError as exc:
         detail = str(exc)
         if isinstance(exc, UnicodeDecodeError):
-            detail = f"Invalid capture file: {exc}" if capture else f"{type(exc).__name__}: {exc}"
-        return None, ScanError(path=rel, detail=detail, code="BAD_CAPTURE" if capture else "BAD_DOC")
+            detail = f"Invalid trace file: {exc}" if capture else f"{type(exc).__name__}: {exc}"
+        return None, ScanError(path=rel, detail=detail, code="BAD_TRACE" if capture else "BAD_MEMORY")
 
 
-def scan_captures_with_errors(vault_path: Path) -> tuple[list[CaptureRecord], list[ScanError]]:
-    paths, errors = _scan_paths(vault_path, vault_path / "captures/inbox", ".json", recursive=False)
-    records: list[CaptureRecord] = []
+def scan_traces_with_errors(vault_path: Path) -> tuple[list[TraceRecord], list[ScanError]]:
+    paths, errors = _scan_paths(vault_path, vault_path / "traces/fresh", ".json", recursive=False)
+    records: list[TraceRecord] = []
     for path in paths:
         record, error = load_index_file(vault_path, path.relative_to(vault_path).as_posix())
         if error:
             errors.append(error)
-        elif isinstance(record, CaptureRecord):
+        elif isinstance(record, TraceRecord):
             records.append(record)
     return records, errors
 
 
-def scan_captures(vault_path: Path) -> list[CaptureRecord]:
-    records, _ = scan_captures_with_errors(vault_path)
+def scan_traces(vault_path: Path) -> list[TraceRecord]:
+    records, _ = scan_traces_with_errors(vault_path)
     return records
 
 def validate_capture_input(
@@ -862,7 +965,7 @@ def validate_capture_input(
         raise ValueError(f"Invalid mode: {mode}")
     spec = MODE_CAPABILITIES[mode]
     if not spec.allow_capture:
-        raise PermissionError(f"Mode '{mode}' is read-only and cannot write captures")
+        raise PermissionError(f"Mode '{mode}' is read-only and cannot write traces")
 
     cleaned_text = text.strip()
     if not cleaned_text:
@@ -871,7 +974,7 @@ def validate_capture_input(
     if kind not in VALID_CAPTURE_KINDS:
         raise ValueError(f"Invalid capture kind: {kind}. Allowed: {', '.join(allowed_kinds)}")
     if stakes not in VALID_STAKES:
-        hint = "" if spec.allow_high_stakes else " This mode records all captures with normal stakes."
+        hint = "" if spec.allow_high_stakes else " This mode records all traces with normal stakes."
         raise ValueError(f"Invalid stakes: {stakes}. Allowed: {', '.join(sorted(VALID_STAKES))}.{hint}")
     if review_by is not None and not is_valid_date(review_by):
         raise ValueError(f"review_by must be YYYY-MM-DD, got: {review_by}")
@@ -901,7 +1004,7 @@ def validate_capture_input(
     }
 
 
-def write_capture(
+def write_trace(
     vault_path: Path,
     *,
     mode: Mode,
@@ -913,7 +1016,7 @@ def write_capture(
     review_by: str | None = None,
     stakes: Stakes = "normal",
     source_chat: object = _MISSING,
-) -> CaptureRecord:
+) -> TraceRecord:
     validated = validate_capture_input(
         mode=mode,
         text=text,
@@ -948,12 +1051,12 @@ def write_capture(
     }
     if validated["source_chat"] is not None:
         payload["source_chat"] = validated["source_chat"]
-    inbox = vault_path / "captures/inbox"
-    with open_vault_dir(vault_path, inbox, create=True) as fd:
+    fresh = vault_path / "traces/fresh"
+    with open_vault_dir(vault_path, fresh, create=True) as fd:
         while True:
-            capture_id = f"cap_{ts_slug}_{safe_actor}_{uuid.uuid4().hex}"
-            final_path = inbox / f"{capture_id}.json"
-            payload["capture_id"] = capture_id
+            trace_id = f"trc_{ts_slug}_{safe_actor}_{uuid.uuid4().hex}"
+            final_path = fresh / f"{trace_id}.json"
+            payload["trace_id"] = trace_id
             raw = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
             try:
                 stat = _publish_text(fd, final_path.name, raw, replace=False)
@@ -961,8 +1064,8 @@ def write_capture(
             except FileExistsError:
                 continue
 
-    return CaptureRecord(
-        capture_id=capture_id,
+    return TraceRecord(
+        trace_id=trace_id,
         rel_path=final_path.relative_to(vault_path).as_posix(),
         created_at=payload["created_at"],
         actor=safe_actor,
@@ -979,24 +1082,24 @@ def write_capture(
     )
 
 
-def render_map(docs: list[DocRecord]) -> str:
-    active = [d for d in docs if d.status == "active" and d.scope in {"node", "model"}]
-    models = sorted((d for d in active if d.scope == "model"), key=lambda d: d.id)
+def render_atlas(memories: list[DocRecord]) -> str:
+    active = [d for d in memories if d.status == "active" and d.scope in {"memory", "lens"}]
+    lenses = sorted((d for d in active if d.scope == "lens"), key=lambda d: d.id)
     by_domain: dict[str, list[DocRecord]] = {}
     for d in active:
-        if d.scope == "node":
+        if d.scope == "memory":
             by_domain.setdefault(d.domain, []).append(d)
 
     lines: list[str] = [
-        "# Vault Map",
+        "# Vault Atlas",
         "",
-        "<!-- Auto-generated by engram build-map. Do not edit manually. -->",
+        "<!-- Auto-generated by engram build-atlas. Do not edit manually. -->",
         "",
     ]
 
-    lines.append("## Models")
-    if models:
-        for d in models:
+    lines.append("## Lenses")
+    if lenses:
+        for d in lenses:
             lines.append(f"- `{d.id}` [{d.kind}]: {d.summary or d.title}")
     else:
         lines.append("- (none)")
@@ -1012,25 +1115,25 @@ def render_map(docs: list[DocRecord]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def write_map(vault_path: Path) -> str:
+def write_atlas(vault_path: Path) -> str:
     with vault_generation_lock(vault_path) as fd:
-        return _write_map_locked(vault_path, fd)
+        return _write_atlas_locked(vault_path, fd)
 
 
-def _write_map_locked(vault_path: Path, root_fd: int) -> str:
-    docs, doc_errors = scan_docs_with_errors(vault_path)
-    if doc_errors:
-        sample = ", ".join(f"{e.path} ({e.code})" for e in doc_errors[:5])
-        raise PermissionError(f"Cannot rebuild MAP.md while vault documents are unreadable: {sample}")
-    content = render_map(docs)
-    _publish_text(root_fd, "MAP.md", content, replace=True)
+def _write_atlas_locked(vault_path: Path, root_fd: int) -> str:
+    memories, memory_errors = scan_memories_with_errors(vault_path)
+    if memory_errors:
+        sample = ", ".join(f"{e.path} ({e.code})" for e in memory_errors[:5])
+        raise PermissionError(f"Cannot rebuild ATLAS.md while vault documents are unreadable: {sample}")
+    content = render_atlas(memories)
+    _publish_text(root_fd, "ATLAS.md", content, replace=True)
     return content
 
 
-DEFAULT_HORIZON = (
-    "# Horizon\n\n"
+DEFAULT_COMPASS = (
+    "# Compass\n\n"
     "## Identity\n"
-    "- (Fill core static profile; keep HORIZON.md <= 60 lines)\n\n"
+    "- (Fill core static profile; keep COMPASS.md <= 60 lines)\n\n"
     "## Active Focus (max 7)\n"
     "- (Active cross-agent priorities)\n\n"
     "## Due & Resurfaced (max 5)\n"
@@ -1043,23 +1146,23 @@ DEFAULT_HORIZON = (
 def init_vault(vault_path: Path, domains: list[str], *, init_git: bool = True) -> None:
     vault_path.mkdir(parents=True, exist_ok=True)
     with vault_generation_lock(vault_path, exclusive=True) as fd:
-        for sub in ("nodes", "models", "captures/inbox", "captures/processed", "archive", ".index"):
+        for sub in ("memories", "lenses", "traces/fresh", "traces/settled", "dormant", ".index"):
             ensure_safe_dir(vault_path, vault_path / sub)
         for domain in domains:
             clean = re.sub(r"[^a-zA-Z0-9_-]+", "-", domain.strip().lower()).strip("-")
             if clean:
-                ensure_safe_dir(vault_path, vault_path / "nodes" / clean)
+                ensure_safe_dir(vault_path, vault_path / "memories" / clean)
 
         for name, content in (
-            (".gitignore", ".index/\n.DS_Store\n.tmp.*\ncaptures/inbox/.tmp.*\n"),
-            ("HORIZON.md", DEFAULT_HORIZON),
+            (".gitignore", ".index/\n.DS_Store\n.tmp.*\ntraces/fresh/.tmp.*\n"),
+            ("COMPASS.md", DEFAULT_COMPASS),
         ):
             try:
                 _publish_text(fd, name, content, replace=False)
             except FileExistsError:
                 if not stat_mod.S_ISREG(_stat_entry(fd, name).st_mode):
                     raise OSError(f"Expected regular file inside vault: {name}")
-        _write_map_locked(vault_path, fd)
+        _write_atlas_locked(vault_path, fd)
         if init_git:
             try:
                 _stat_entry(fd, ".git")

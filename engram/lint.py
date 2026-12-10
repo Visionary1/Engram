@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .embeddings import dot_product
 from .index import _connect_ro, _decode_vec
-from .types import REVIEW_REQUIRED_KINDS, VALID_NODE_KINDS, LintIssue
+from .types import REVIEW_REQUIRED_KINDS, VALID_MEMORY_KINDS, LintIssue
 from .vault import (
     ALLOWED_ROOT_DIRS,
     ALLOWED_ROOT_FILES,
@@ -21,20 +21,20 @@ from .vault import (
     is_valid_date,
     normalize_source_chat,
     parse_frontmatter,
-    render_map,
+    render_atlas,
     safe_read_text,
-    scan_captures_with_errors,
-    scan_docs_with_errors,
+    scan_traces_with_errors,
+    scan_memories_with_errors,
     vault_generation_lock,
     walk_vault_entries,
 )
 
-MAX_HORIZON_LINES = 60
+MAX_COMPASS_LINES = 60
 MAX_SUMMARY_LEN = 100
-MAX_ARCHIVED_SUMMARY_LEN = 140
-MAX_ACTIVE_NODE_BYTES = 12_000
-STALE_NODE_DAYS = 90
-MODEL_REVIEW_DAYS = 180
+MAX_DORMANT_SUMMARY_LEN = 140
+MAX_ACTIVE_MEMORY_BYTES = 12_000
+STALE_MEMORY_DAYS = 90
+LENS_REVIEW_DAYS = 180
 NEAR_DUPLICATE_THRESHOLD = 0.92
 SUMMARY_META_NOISE_RE = re.compile(r"\[Source:|(?<!\w)ts=\d+", re.IGNORECASE)
 
@@ -72,11 +72,11 @@ def lint_vault(
     vault_path: Path,
     *,
     today: str | None = None,
-    stale_node_days: int = STALE_NODE_DAYS,
-    model_review_days: int = MODEL_REVIEW_DAYS,
+    stale_memory_days: int = STALE_MEMORY_DAYS,
+    lens_review_days: int = LENS_REVIEW_DAYS,
     duplicate_threshold: float = NEAR_DUPLICATE_THRESHOLD,
     check_duplicates: bool = True,
-    max_node_bytes: int = MAX_ACTIVE_NODE_BYTES,
+    max_memory_bytes: int = MAX_ACTIVE_MEMORY_BYTES,
 ) -> list[LintIssue]:
     with ExitStack() as stack:
         try:
@@ -85,12 +85,12 @@ def lint_vault(
             return [LintIssue("error", "VAULT_MISSING", str(vault_path), "Vault directory does not exist")]
         except OSError as exc:
             return [LintIssue("error", "INSPECTION_BLOCKED", ".", f"Could not inspect vault root: {exc}")]
-        return _lint_generation(vault_path, today, stale_node_days, model_review_days, duplicate_threshold,
-                                check_duplicates, max_node_bytes)
+        return _lint_generation(vault_path, today, stale_memory_days, lens_review_days, duplicate_threshold,
+                                check_duplicates, max_memory_bytes)
 
 
-def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, model_review_days: int,
-                     duplicate_threshold: float, check_duplicates: bool, max_node_bytes: int) -> list[LintIssue]:
+def _lint_generation(vault_path: Path, today: str | None, stale_memory_days: int, lens_review_days: int,
+                     duplicate_threshold: float, check_duplicates: bool, max_memory_bytes: int) -> list[LintIssue]:
     issues: list[LintIssue] = []
     today_str = today or dt.date.today().isoformat()
     today_date = dt.date.fromisoformat(today_str) if is_valid_date(today_str) else dt.date.today()
@@ -145,36 +145,36 @@ def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, 
                     )
                 )
 
-    horizon = vault_path / "HORIZON.md"
-    horizon_text: str | None = None
-    if "HORIZON.md" not in symlink_flagged and "HORIZON.md" not in blocked_paths:
-        if horizon not in root_entries:
-            issues.append(LintIssue("error", "HORIZON_MISSING", "HORIZON.md", "HORIZON.md is required"))
+    compass = vault_path / "COMPASS.md"
+    compass_text: str | None = None
+    if "COMPASS.md" not in symlink_flagged and "COMPASS.md" not in blocked_paths:
+        if compass not in root_entries:
+            issues.append(LintIssue("error", "COMPASS_MISSING", "COMPASS.md", "COMPASS.md is required"))
         else:
             try:
-                horizon_text = safe_read_text(vault_path, horizon)
+                compass_text = safe_read_text(vault_path, compass)
             except (OSError, PermissionError, UnicodeDecodeError) as exc:
                 issues.append(
                     LintIssue(
                         "error",
                         "INSPECTION_BLOCKED",
-                        "HORIZON.md",
-                        f"Could not read HORIZON.md ({type(exc).__name__}): {exc}",
+                        "COMPASS.md",
+                        f"Could not read COMPASS.md ({type(exc).__name__}): {exc}",
                     )
                 )
             else:
-                line_count = len(horizon_text.splitlines())
-                if line_count > MAX_HORIZON_LINES:
+                line_count = len(compass_text.splitlines())
+                if line_count > MAX_COMPASS_LINES:
                     issues.append(
                         LintIssue(
                             "error",
-                            "HORIZON_TOO_LONG",
-                            "HORIZON.md",
-                            f"HORIZON.md has {line_count} lines (max {MAX_HORIZON_LINES})",
+                            "COMPASS_TOO_LONG",
+                            "COMPASS.md",
+                            f"COMPASS.md has {line_count} lines (max {MAX_COMPASS_LINES})",
                         )
                     )
 
-    for name in ("nodes", "models", "archive", "captures", ".index"):
+    for name in ("memories", "lenses", "dormant", "traces", ".index"):
         subdir = vault_path / name
         entry_stat = root_entries.get(subdir)
         if entry_stat is None or not stat.S_ISDIR(entry_stat.st_mode):
@@ -188,8 +188,8 @@ def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, 
         except OSError as exc:
             record_blocked(subdir, exc)
 
-    docs, doc_errors = scan_docs_with_errors(vault_path)
-    for err in doc_errors:
+    memories, memory_errors = scan_memories_with_errors(vault_path)
+    for err in memory_errors:
         if err.code == "INSPECTION_BLOCKED":
             if err.path not in blocked_paths:
                 blocked_paths.add(err.path)
@@ -197,53 +197,53 @@ def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, 
         else:
             issues.append(LintIssue("error", err.code, err.path, err.detail))
 
-    for d in docs:
+    for d in memories:
         rel_parts = Path(d.rel_path).parts
-        if d.rel_path.startswith("nodes/") and len(rel_parts) != 3:
+        if d.rel_path.startswith("memories/") and len(rel_parts) != 3:
             issues.append(
                 LintIssue(
                     "error",
                     "INVALID_DEPTH",
                     d.rel_path,
-                    f"Node must live at nodes/<domain>/<slug>.md (depth 2), got {d.rel_path}",
+                    f"Memory must live at memories/<domain>/<slug>.md (depth 2), got {d.rel_path}",
                 )
             )
-        elif d.rel_path.startswith("models/") and len(rel_parts) != 2:
+        elif d.rel_path.startswith("lenses/") and len(rel_parts) != 2:
             issues.append(
                 LintIssue(
                     "error",
                     "INVALID_DEPTH",
                     d.rel_path,
-                    f"Model must live at models/<slug>.md (depth 1), got {d.rel_path}",
+                    f"Lens must live at lenses/<slug>.md (depth 1), got {d.rel_path}",
                 )
             )
 
-    all_ids = {d.id for d in docs}
-    doc_scan_blocked = any(e.code == "INSPECTION_BLOCKED" for e in doc_errors) or any(
-        p in {"nodes", "models", "archive"} or p.startswith(("nodes/", "models/", "archive/"))
+    all_ids = {d.id for d in memories}
+    memory_scan_blocked = any(e.code == "INSPECTION_BLOCKED" for e in memory_errors) or any(
+        p in {"memories", "lenses", "dormant"} or p.startswith(("memories/", "lenses/", "dormant/"))
         for p in blocked_paths
     )
 
-    if horizon_text is not None and not doc_scan_blocked:
-        for target in extract_wikilinks(horizon_text):
+    if compass_text is not None and not memory_scan_blocked:
+        for target in extract_wikilinks(compass_text):
             if target not in all_ids:
                 issues.append(
                     LintIssue(
                         "error",
-                        "BROKEN_WIKILINK",
-                        "HORIZON.md",
-                        f"Broken wikilink [[{target}]] in HORIZON.md (not found in vault)",
+                        "BROKEN_LINK",
+                        "COMPASS.md",
+                        f"Broken wikilink [[{target}]] in COMPASS.md (not found in vault)",
                     )
                 )
 
-    for d in docs:
-        if d.status == "active" and d.scope in {"node", "model"}:
+    for d in memories:
+        if d.status == "active" and d.scope in {"memory", "lens"}:
             active_bytes = len(d.active_body.encode("utf-8"))
-            if active_bytes > max_node_bytes:
+            if active_bytes > max_memory_bytes:
                 issues.append(LintIssue(
-                    "warning", "NODE_TOO_LARGE", d.rel_path,
-                    f"active_body is {active_bytes} bytes (> {max_node_bytes}); "
-                    "split into a hub node and focused child nodes linked via [[...]]",
+                    "warning", "MEMORY_TOO_LARGE", d.rel_path,
+                    f"active_body is {active_bytes} bytes (> {max_memory_bytes}); "
+                    "split into a hub memory and focused child memories linked via [[...]]",
                 ))
         full_path = vault_path / d.rel_path
         try:
@@ -261,25 +261,25 @@ def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, 
                         f"Missing required frontmatter field '{field_name}'",
                     )
                 )
-        if d.scope == "node" and d.kind not in VALID_NODE_KINDS:
+        if d.scope == "memory" and d.kind not in VALID_MEMORY_KINDS:
             issues.append(
                 LintIssue(
                     "error",
                     "BAD_FRONTMATTER",
                     d.rel_path,
-                    f"Invalid node kind '{d.kind}' (allowed: {sorted(VALID_NODE_KINDS)})",
+                    f"Invalid memory kind '{d.kind}' (allowed: {sorted(VALID_MEMORY_KINDS)})",
                 )
             )
-        if d.scope == "model" and d.kind != "model":
+        if d.scope == "lens" and d.kind != "lens":
             issues.append(
                 LintIssue(
                     "error",
                     "BAD_FRONTMATTER",
                     d.rel_path,
-                    f"Model file must have kind: model, got '{d.kind}'",
+                    f"Lens file must have kind: lens, got '{d.kind}'",
                 )
             )
-        summary_limit = MAX_SUMMARY_LEN if d.status == "active" else MAX_ARCHIVED_SUMMARY_LEN
+        summary_limit = MAX_SUMMARY_LEN if d.status == "active" else MAX_DORMANT_SUMMARY_LEN
         if len(d.summary) > summary_limit:
             issues.append(
                 LintIssue(
@@ -353,7 +353,7 @@ def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, 
                     "error",
                     "MISSING_REVIEW_BY",
                     d.rel_path,
-                    f"Active '{d.kind}' node requires review_by (YYYY-MM-DD)",
+                    f"Active '{d.kind}' memory requires review_by (YYYY-MM-DD)",
                 )
             )
         if d.status == "active" and is_valid_date(d.review_by) and d.review_by < today_str:
@@ -362,27 +362,27 @@ def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, 
                     "warning",
                     "OVERDUE_REVIEW",
                     d.rel_path,
-                    f"review_by {d.review_by} is past {today_str}; resurface in HORIZON.md or update",
+                    f"review_by {d.review_by} is past {today_str}; resurface in COMPASS.md or update",
                 )
             )
         if d.status == "active" and not d.review_by and d.kind not in REVIEW_REQUIRED_KINDS and is_valid_date(d.updated):
             age_days = (today_date - dt.date.fromisoformat(d.updated)).days
-            if d.scope == "model" and age_days > model_review_days:
+            if d.scope == "lens" and age_days > lens_review_days:
                 issues.append(
                     LintIssue(
                         "warning",
-                        "MODEL_REVIEW_DUE",
+                        "LENS_REVIEW_DUE",
                         d.rel_path,
-                        f"model updated {d.updated} ({age_days}d ago > {model_review_days}d); review or confirm still valid",
+                        f"lens updated {d.updated} ({age_days}d ago > {lens_review_days}d); review or confirm still valid",
                     )
                 )
-            elif d.scope != "model" and age_days > stale_node_days:
+            elif d.scope != "lens" and age_days > stale_memory_days:
                 issues.append(
                     LintIssue(
                         "warning",
-                        "STALE_NODE",
+                        "STALE_MEMORY",
                         d.rel_path,
-                        f"{d.kind} updated {d.updated} ({age_days}d ago > {stale_node_days}d); verify, refresh, or archive",
+                        f"{d.kind} updated {d.updated} ({age_days}d ago > {stale_memory_days}d); verify, refresh, or dormant",
                     )
                 )
         if d.status == "active" and d.source_ref and d.source_ref.startswith("/"):
@@ -406,33 +406,33 @@ def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, 
                         f"source_ref could not be verified ({type(exc).__name__}): {d.source_ref}",
                     )
                 )
-        if not doc_scan_blocked:
+        if not memory_scan_blocked:
             for target in d.links:
                 if target not in all_ids:
                     issues.append(
                         LintIssue(
                             "error",
-                            "BROKEN_WIKILINK",
+                            "BROKEN_LINK",
                             d.rel_path,
                             f"Broken wikilink [[{target}]] (not found in vault)",
                         )
                     )
 
-    map_path = vault_path / "MAP.md"
-    expected_map = render_map(docs)
-    if "MAP.md" not in symlink_flagged and "MAP.md" not in blocked_paths:
-        if map_path not in root_entries:
-            issues.append(LintIssue("error", "MAP_MISSING", "MAP.md", "MAP.md is missing (run build-map)"))
+    atlas_path = vault_path / "ATLAS.md"
+    expected_atlas = render_atlas(memories)
+    if "ATLAS.md" not in symlink_flagged and "ATLAS.md" not in blocked_paths:
+        if atlas_path not in root_entries:
+            issues.append(LintIssue("error", "ATLAS_MISSING", "ATLAS.md", "ATLAS.md is missing (run build-atlas)"))
         else:
             try:
-                actual_map = safe_read_text(vault_path, map_path)
+                actual_atlas = safe_read_text(vault_path, atlas_path)
             except (OSError, PermissionError, UnicodeDecodeError) as exc:
-                record_blocked(map_path, exc)
+                record_blocked(atlas_path, exc)
             else:
-                if not doc_scan_blocked and actual_map != expected_map:
-                    issues.append(LintIssue("error", "MAP_DRIFT", "MAP.md", "MAP.md is out of sync (run build-map)"))
+                if not memory_scan_blocked and actual_atlas != expected_atlas:
+                    issues.append(LintIssue("error", "ATLAS_DRIFT", "ATLAS.md", "ATLAS.md is out of sync (run build-atlas)"))
 
-    captures, cap_errors = scan_captures_with_errors(vault_path)
+    traces, cap_errors = scan_traces_with_errors(vault_path)
     reported_cap_paths: set[str] = set()
     for err in cap_errors:
         reported_cap_paths.add(err.path)
@@ -443,7 +443,7 @@ def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, 
         else:
             issues.append(LintIssue("error", err.code, err.path, err.detail))
 
-    for cap in captures:
+    for cap in traces:
         if cap.rel_path in reported_cap_paths:
             continue
         cpath = vault_path / cap.rel_path
@@ -453,11 +453,11 @@ def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, 
             record_blocked(cpath, exc)
             continue
         if isinstance(data, dict) and "entities" in data and data["entities"] is not None and not isinstance(data["entities"], list):
-            issues.append(LintIssue("error", "BAD_CAPTURE", cap.rel_path, "Capture entities must be a list"))
+            issues.append(LintIssue("error", "BAD_TRACE", cap.rel_path, "Capture entities must be a list"))
 
     if check_duplicates:
-        active_docs = [d for d in docs if d.status == "active" and not d.no_embed]
-        active_hashes = {d.content_hash for d in active_docs}
+        active_memories = [d for d in memories if d.status == "active" and not d.no_embed]
+        active_hashes = {d.content_hash for d in active_memories}
         groups, vec_err, corrupt_rows = _load_cached_vectors_ro(vault_path, active_hashes)
         if corrupt_rows > 0:
             issues.append(
@@ -480,7 +480,7 @@ def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, 
         else:
             matches: dict[tuple[str, str], float] = {}
             for vec_map in groups.values():
-                comparable = [d for d in active_docs if d.content_hash in vec_map]
+                comparable = [d for d in active_memories if d.content_hash in vec_map]
                 for di, dj in combinations(comparable, 2):
                     if dj.id in di.links or di.id in dj.links:
                         continue

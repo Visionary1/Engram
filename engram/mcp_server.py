@@ -12,7 +12,7 @@ from typing import Any
 
 from .context import CONTEXT_TOOL, DEFAULT_MAX_BYTES, build_context, compact_json, tool_reply
 from .index import EngramIndex, _connect_ro, _manifest
-from .types import MODE_CAPABILITIES, CaptureRecord, DocRecord, EmbedConfig, Mode, RecallHit, ScanError
+from .types import MODE_CAPABILITIES, TraceRecord, DocRecord, EmbedConfig, Mode, RecallHit, ScanError
 from .vault import (
     VaultBoundaryError,
     _file_stamp,
@@ -20,18 +20,18 @@ from .vault import (
     load_index_file,
     safe_read_text,
     safe_read_text_with_stat,
-    scan_captures_with_errors,
+    scan_traces_with_errors,
     vault_generation_lock,
     validate_capture_input,
     validate_vault_path,
-    write_capture,
+    write_trace,
 )
 
 SERVER_NAME = "engram"
 SERVER_VERSION = "0.1.0"
 
 
-def _record_dict(record: CaptureRecord | RecallHit) -> dict[str, Any]:
+def _record_dict(record: TraceRecord | RecallHit) -> dict[str, Any]:
     data = asdict(record)
     if record.source_chat is None:
         del data["source_chat"]
@@ -62,7 +62,7 @@ def _tool_definitions(mode: Mode) -> list[dict[str, Any]]:
             "entities": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Optional related entity names, tickers, or node IDs.",
+                "description": "Optional related entity names, tickers, or memory IDs.",
             },
             "review_by": {
                 "type": "string",
@@ -74,7 +74,7 @@ def _tool_definitions(mode: Mode) -> list[dict[str, Any]]:
             },
             "actor": {
                 "type": "string",
-                "description": "Optional agent name recording this capture (e.g. researcher, writer, planner).",
+                "description": "Optional agent name recording this trace (e.g. researcher, writer, planner).",
             },
             "force": {
                 "type": "boolean",
@@ -90,8 +90,8 @@ def _tool_definitions(mode: Mode) -> list[dict[str, Any]]:
         defs["mem_capture"] = {
             "name": "mem_capture",
             "description": (
-                "Fast O(1) append-only capture into captures/inbox/. Immediately searchable by all vault agents "
-                "and consolidated into canonical nodes/models during Dreaming."
+                "Append a fresh trace to traces/fresh/. Immediately searchable by all vault agents "
+                "and consolidated into canonical memories/lenses during Dreaming."
             ),
             "inputSchema": {
                 "type": "object",
@@ -104,24 +104,24 @@ def _tool_definitions(mode: Mode) -> list[dict[str, Any]]:
     return [defs[name] for name in spec.tools]
 
 
-_MAP_ENTRY_RE = re.compile(r"^- `([^`]+)` \[([^\]]+)\](?: \(review_by: (\d{4}-\d{2}-\d{2})\))?: (.*)$")
+_ATLAS_ENTRY_RE = re.compile(r"^- `([^`]+)` \[([^\]]+)\](?: \(review_by: (\d{4}-\d{2}-\d{2})\))?: (.*)$")
 
 
-def _map_metadata(map_text: str):
-    """MAP omits timestamps. Use its published entry order on a cold vault."""
+def _atlas_metadata(atlas_text: str):
+    """ATLAS omits timestamps. Use its published entry order on a cold vault."""
     section = ""
-    for line in map_text.splitlines():
+    for line in atlas_text.splitlines():
         if line.startswith("## "):
             section = line[3:].strip()
-        elif section and (match := _MAP_ENTRY_RE.match(line)):
+        elif section and (match := _ATLAS_ENTRY_RE.match(line)):
             item_id, kind, review_by, summary = match.groups()
-            scope = "model" if section.lower() == "models" else "node"
-            yield item_id, scope, "models" if scope == "model" else section, kind, summary, review_by
+            scope = "lens" if section.lower() == "lenses" else "memory"
+            yield item_id, scope, "lenses" if scope == "lens" else section, kind, summary, review_by
 
 
 def _summarize_metadata(rows: Iterable) -> dict[str, Any]:
     today = dt.date.today().isoformat()
-    models = []
+    lenses = []
     workflows = []
     domains: dict[str, dict[str, Any]] = {}
     total = 0
@@ -129,28 +129,28 @@ def _summarize_metadata(rows: Iterable) -> dict[str, Any]:
         total += 1
         if kind == "workflow" and len(workflows) < 10:
             workflows.append({"id": item_id, "summary": summary})
-        if scope == "model":
-            models.append({"id": item_id, "summary": summary})
+        if scope == "lens":
+            lenses.append({"id": item_id, "summary": summary})
             continue
-        bucket = domains.setdefault(domain, {"domain": domain, "active_docs": 0, "overdue_reviews": 0, "recent": []})
-        bucket["active_docs"] += 1
+        bucket = domains.setdefault(domain, {"domain": domain, "active_memories": 0, "overdue_reviews": 0, "recent": []})
+        bucket["active_memories"] += 1
         if review_by and review_by < today:
             bucket["overdue_reviews"] += 1
         if len(bucket["recent"]) < 4:
             bucket["recent"].append(item_id)
-    return {"models": sorted(models, key=lambda m: m["id"]), "workflows": workflows,
-            "domains": [domains[name] for name in sorted(domains)], "total_active_docs": total}
+    return {"lenses": sorted(lenses, key=lambda m: m["id"]), "workflows": workflows,
+            "domains": [domains[name] for name in sorted(domains)], "total_active_memories": total}
 
 
-def _filter_map_domain(map_text: str, domain: str) -> str:
+def _filter_atlas_domain(atlas_text: str, domain: str) -> str:
     target = f"## {domain.strip().lower()}"
-    lines = map_text.splitlines()
+    lines = atlas_text.splitlines()
     out: list[str] = []
     keep = False
     for line in lines:
         if line.startswith("## "):
             header = line.strip().lower()
-            keep = header in {"## models", target}
+            keep = header in {"## lenses", target}
         if keep or line.startswith("# "):
             out.append(line)
     return "\n".join(out).strip()
@@ -188,72 +188,72 @@ class EngramMCPServer:
                     raise ValueError("entities must be an array of strings")
             elif key != "force":
                 allowed = ", ".join(sorted(string_keys | {"entities", "force"}))
-                hint = "" if self.spec.allow_high_stakes else " This mode records all captures with normal stakes."
+                hint = "" if self.spec.allow_high_stakes else " This mode records all traces with normal stakes."
                 raise ValueError(f"Unknown capture argument: {key}. Allowed: {allowed}.{hint}")
         return self.capture(args)
 
     def orient(self, args: dict[str, Any]) -> dict[str, Any]:
-        return self._orient(args, pending_recent=False)
+        return self._orient(args, fresh_recent=False)
 
-    def _orient(self, args: dict[str, Any], *, pending_recent: bool) -> dict[str, Any]:
+    def _orient(self, args: dict[str, Any], *, fresh_recent: bool) -> dict[str, Any]:
         validate_vault_path(self.vault_path, self.vault_path)
         with vault_generation_lock(self.vault_path):
-            horizon_path = self.vault_path / "HORIZON.md"
-            map_path = self.vault_path / "MAP.md"
+            compass_path = self.vault_path / "COMPASS.md"
+            atlas_path = self.vault_path / "ATLAS.md"
             try:
-                horizon = safe_read_text(self.vault_path, horizon_path)
+                compass = safe_read_text(self.vault_path, compass_path)
             except FileNotFoundError:
-                horizon = ""
+                compass = ""
             try:
-                map_text, map_stat = safe_read_text_with_stat(self.vault_path, map_path)
+                atlas_text, atlas_stat = safe_read_text_with_stat(self.vault_path, atlas_path)
             except FileNotFoundError:
-                map_text, map_stat = "", None
+                atlas_text, atlas_stat = "", None
             raw_domain = args.get("domain")
             domain = str(raw_domain).strip() or None if raw_domain is not None else None
-            include_map = _boolean_arg(args, "include_map") or bool(domain)
+            include_atlas = _boolean_arg(args, "include_atlas") or bool(domain)
             # Read metadata from the published generation without refreshing the index.
             try:
                 with _connect_ro(self.index.vault_path, self.index.db_path, immutable=True) as conn:
-                    if map_stat and self.index._indexed_map_stamp(conn) != _file_stamp(map_stat):
-                        # build-map may publish an updated date without changing any MAP entry.
+                    if atlas_stat and self.index._indexed_atlas_stamp(conn) != _file_stamp(atlas_stat):
+                        # build-atlas may publish an updated date without changing any ATLAS entry.
                         # Stat the manifest once and hydrate only changed files in a private overlay.
                         self.index._apply_readonly_changes(conn, documents_only=True)
                     rows = conn.execute(
                         "SELECT id, scope, domain, kind, COALESCE(NULLIF(summary, ''), title), review_by "
-                        "FROM docs WHERE status = 'active' AND scope IN ('node', 'model') "
+                        "FROM memories WHERE status = 'active' AND scope IN ('memory', 'lens') "
                         "ORDER BY updated DESC, id ASC"
                     )
                     metadata = _summarize_metadata(rows)
             except VaultBoundaryError:
                 raise
             except (OSError, sqlite3.Error):
-                metadata = _summarize_metadata(_map_metadata(map_text))
-            map_bytes = len(map_text.encode("utf-8"))
-            returned_map = ""
-            if include_map:
-                returned_map = _filter_map_domain(map_text, str(domain)) if domain else map_text
-            pending, scan_errors = scan_captures_with_errors(self.vault_path)
+                metadata = _summarize_metadata(_atlas_metadata(atlas_text))
+            atlas_bytes = len(atlas_text.encode("utf-8"))
+            returned_atlas = ""
+            if include_atlas:
+                returned_atlas = _filter_atlas_domain(atlas_text, str(domain)) if domain else atlas_text
+            fresh, scan_errors = scan_traces_with_errors(self.vault_path)
             out: dict[str, Any] = {
                 "vault": self.vault_path.name,
                 "mode": self.mode,
-                "pending_count": len(pending),
+                "fresh_count": len(fresh),
                 **metadata,
-                "map_included": include_map,
-                "map_bytes": map_bytes,
+                "atlas_included": include_atlas,
+                "atlas_bytes": atlas_bytes,
                 "scan_errors": [asdict(e) for e in scan_errors],
-                "horizon": horizon,
-                "map": returned_map,
+                "compass": compass,
+                "atlas": returned_atlas,
             }
-            if pending_recent:
-                recent = sorted(pending, key=lambda c: (c.created_at, c.capture_id), reverse=True)[:15]
-                out["pending_recent"] = [
-                    {"id": c.capture_id, "created_at": c.created_at[:10], "actor": c.actor,
+            if fresh_recent:
+                recent = sorted(fresh, key=lambda c: (c.created_at, c.trace_id), reverse=True)[:15]
+                out["fresh_recent"] = [
+                    {"id": c.trace_id, "created_at": c.created_at[:10], "actor": c.actor,
                      "kind": c.kind, "domain": c.domain, "summary": " ".join(c.text.split())[:100],
                      **({"source_chat": c.source_chat} if c.source_chat is not None else {})}
                     for c in recent
                 ]
-            if not include_map:
-                out["map_hint"] = "Pass domain='<name>' or include_map=true to load MAP.md entries."
+            if not include_atlas:
+                out["atlas_hint"] = "Pass domain='<name>' or include_atlas=true to load ATLAS.md entries."
             return out
 
     def recall(self, args: dict[str, Any], *, inline_bodies: bool = False) -> dict[str, Any]:
@@ -279,8 +279,8 @@ class EngramMCPServer:
             "search_mode": res.search_mode,
             "embed_model": res.embed_model,
             "embed_error": res.embed_error,
-            "total_docs": res.total_docs,
-            "pending_captures": res.pending_captures,
+            "total_memories": res.total_memories,
+            "fresh_traces": res.fresh_traces,
             "hits": hits,
             "scan_errors": [asdict(e) for e in res.scan_errors],
         }
@@ -298,13 +298,13 @@ class EngramMCPServer:
             except (OSError, sqlite3.Error):
                 manifest = {}  # Cold or unusable cache: inspect each canonical file as before.
 
-            def first_match(buckets: tuple[str, ...]) -> tuple[DocRecord | CaptureRecord | None, list[ScanError]]:
+            def first_match(buckets: tuple[str, ...]) -> tuple[DocRecord | TraceRecord | None, list[ScanError]]:
                 first = None
                 errors = []
                 for bucket in buckets:
-                    inbox = bucket == "captures/inbox"
+                    fresh = bucket == "traces/fresh"
                     paths, blocked = _scan_paths(self.vault_path, self.vault_path / bucket,
-                                                 ".json" if inbox else ".md", recursive=not inbox)
+                                                 ".json" if fresh else ".md", recursive=not fresh)
                     errors.extend(blocked)
                     for path, st in paths.items():
                         rel = path.relative_to(self.vault_path).as_posix()
@@ -317,47 +317,47 @@ class EngramMCPServer:
                         if error:
                             errors.append(error)
                         elif first is None and record is not None:
-                            item_id = record.id if isinstance(record, DocRecord) else record.capture_id
+                            item_id = record.id if isinstance(record, DocRecord) else record.trace_id
                             if item_id == target_id:
                                 first = record
                 return first, errors
 
-            doc, doc_errors = first_match(("nodes", "models", "archive"))
-            if isinstance(doc, DocRecord):
-                if doc.status == "archived" and not include_history:
+            memory, memory_errors = first_match(("memories", "lenses", "dormant"))
+            if isinstance(memory, DocRecord):
+                if memory.status == "dormant" and not include_history:
                     raise ValueError(
-                        f"Document '{target_id}' is archived; pass include_history=true to read archived history"
+                        f"Document '{target_id}' is dormant; pass include_history=true to read dormant history"
                     )
-                body = doc.active_body
-                if include_history and doc.history_body:
-                    body = f"{body}\n\n{doc.history_body}".strip()
+                body = memory.active_body
+                if include_history and memory.history_body:
+                    body = f"{body}\n\n{memory.history_body}".strip()
                 return {
-                    "source_type": "doc",
-                    "id": doc.id,
-                    "rel_path": doc.rel_path,
-                    "title": doc.title,
-                    "aliases": list(doc.aliases),
-                    "no_embed": doc.no_embed,
-                    "kind": doc.kind,
-                    "domain": doc.domain,
-                    "summary": doc.summary,
-                    "status": doc.status,
-                    "updated": doc.updated,
-                    "review_by": doc.review_by,
-                    "superseded_by": doc.superseded_by,
-                    "source_ref": doc.source_ref,
-                    **({"source_chat": doc.source_chat} if doc.source_chat is not None else {}),
-                    "links": list(doc.links),
-                    "has_history": bool(doc.history_body),
+                    "source_type": "memory",
+                    "id": memory.id,
+                    "rel_path": memory.rel_path,
+                    "title": memory.title,
+                    "aliases": list(memory.aliases),
+                    "no_embed": memory.no_embed,
+                    "kind": memory.kind,
+                    "domain": memory.domain,
+                    "summary": memory.summary,
+                    "status": memory.status,
+                    "updated": memory.updated,
+                    "review_by": memory.review_by,
+                    "superseded_by": memory.superseded_by,
+                    "source_ref": memory.source_ref,
+                    **({"source_chat": memory.source_chat} if memory.source_chat is not None else {}),
+                    "links": list(memory.links),
+                    "has_history": bool(memory.history_body),
                     "body": body,
-                    "scan_errors": [asdict(e) for e in doc_errors],
+                    "scan_errors": [asdict(e) for e in memory_errors],
                 }
-            cap, cap_errors = first_match(("captures/inbox",))
-            if isinstance(cap, CaptureRecord):
-                return {"source_type": "capture", **_record_dict(cap),
-                        "scan_errors": [asdict(e) for e in (*doc_errors, *cap_errors)]}
-            if doc_errors or cap_errors:
-                errors = [asdict(e) for e in (*doc_errors, *cap_errors)]
+            cap, cap_errors = first_match(("traces/fresh",))
+            if isinstance(cap, TraceRecord):
+                return {"source_type": "trace", **_record_dict(cap),
+                        "scan_errors": [asdict(e) for e in (*memory_errors, *cap_errors)]}
+            if memory_errors or cap_errors:
+                errors = [asdict(e) for e in (*memory_errors, *cap_errors)]
                 raise OSError(f"Scan incomplete for '{target_id}': {json.dumps(errors, ensure_ascii=False)}")
             raise FileNotFoundError(f"Memory item not found: {target_id}")
 
@@ -400,7 +400,7 @@ class EngramMCPServer:
                     source_chat=validated["source_chat"],
                 )
             if dup is None:
-                rec = write_capture(
+                rec = write_trace(
                     self.vault_path,
                     mode=self.mode,
                     text=text,
@@ -414,23 +414,23 @@ class EngramMCPServer:
                 )
 
         if dup is not None:
-            related = self.index.find_related_docs(
+            related = self.index.find_related_memories(
                 validated["cleaned_text"],
                 content_hash=validated["content_hash"],
                 limit=3,
             )
-            matched_doc = dup.get("matched_doc")
-            if isinstance(matched_doc, dict) and not any(
-                r.get("id") == matched_doc.get("id") for r in related
+            matched_memory = dup.get("matched_memory")
+            if isinstance(matched_memory, dict) and not any(
+                r.get("id") == matched_memory.get("id") for r in related
             ):
-                related = [matched_doc, *related[:2]]
+                related = [matched_memory, *related[:2]]
             return {
                 "deduped": True,
                 "reason": dup["reason"],
                 "matched_source": dup["matched_source"],
                 "matched_id": dup["matched_id"],
                 "cosine": dup["cosine"],
-                "capture_id": None,
+                "trace_id": None,
                 "rel_path": None,
                 "origin_tier": validated["spec"].origin_tier,
                 "kind": kind,
@@ -456,13 +456,13 @@ class EngramMCPServer:
                 index_error = "Incomplete vault scan; index update deferred"
             else:
                 indexed_immediately = True
-                related = self.index.find_related_docs(rec.text, content_hash=rec.content_hash, limit=3)
+                related = self.index.find_related_memories(rec.text, content_hash=rec.content_hash, limit=3)
         except (sqlite3.Error, OSError) as exc:
             index_error = f"{type(exc).__name__}: {exc}"
 
         return {
             "deduped": False,
-            "capture_id": rec.capture_id,
+            "trace_id": rec.trace_id,
             "rel_path": rec.rel_path,
             "origin_tier": rec.origin_tier,
             "kind": rec.kind,

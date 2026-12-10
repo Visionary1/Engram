@@ -14,7 +14,7 @@ from engram.context import compact_json
 from engram.embeddings import GeminiEmbedder
 from engram.mcp_server import EngramMCPServer
 from engram.types import EmbedConfig
-from engram.vault import init_vault, load_doc, load_index_file
+from engram.vault import init_vault, load_memory, load_index_file
 
 
 class ContextTests(unittest.TestCase):
@@ -26,15 +26,15 @@ class ContextTests(unittest.TestCase):
         self.server = EngramMCPServer(self.root, embed_config=EmbedConfig(enabled=False))
         self.ro = EngramMCPServer(self.root, mode="ro", embed_config=EmbedConfig(enabled=False))
 
-    def doc(self, name, body, *, directory="nodes/work"):
+    def memory(self, name, body, *, directory="memories/work"):
         path = self.root / directory / (name + ".md")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"---\ntitle: {name}\nsummary: A concise summary\n---\n{body}", encoding="utf-8")
         return path
 
-    def capture_file(self, filename, capture_id, day=1):
-        path = self.root / "captures/inbox" / (filename + ".json")
-        path.write_text(json.dumps({"capture_id": capture_id, "created_at": f"2026-01-{day:02}T00:00:00Z",
+    def capture_file(self, filename, trace_id, day=1):
+        path = self.root / "traces/fresh" / (filename + ".json")
+        path.write_text(json.dumps({"trace_id": trace_id, "created_at": f"2026-01-{day:02}T00:00:00Z",
                                     "domain": "work", "actor": "author", "text": "새 소식\n둘째 줄"}))
         return path
 
@@ -48,9 +48,9 @@ class ContextTests(unittest.TestCase):
         return json.loads(reply["result"]["content"][0]["text"]), len(compact_json(reply).encode()) + 1
 
     def test_long_first_id_and_ranked_hit_fit_together_with_short_followers(self):
-        self.doc("needle", "needle " * 700 + "end")
-        self.doc("second", "needle here")
-        self.doc("third", "needle there")
+        self.memory("needle", "needle " * 700 + "end")
+        self.memory("second", "needle here")
+        self.memory("third", "needle there")
         ranked = self.context({"query": "needle", "max_bytes": 32000})["hits"]
         ids = [r["id"] for r in ranked]
         self.assertEqual(ids[0], "work/needle")
@@ -64,9 +64,9 @@ class ContextTests(unittest.TestCase):
 
     def test_short_rows_fit_and_long_rows_share_remaining_bytes(self):
         bodies = ["한" * 1800, "a" * 7000, "b" * 850, "짧은 본문"]
-        ids = [f"work/doc{i}" for i in range(len(bodies))]
+        ids = [f"work/memory{i}" for i in range(len(bodies))]
         for i, body in enumerate(bodies):
-            self.doc(f"doc{i}", body)
+            self.memory(f"memory{i}", body)
         out, size = self.on_wire({"ids": ids, "max_bytes": 4000})
         rows = out["items"]
         self.assertEqual([row["id"] for row in rows], ids)
@@ -78,8 +78,8 @@ class ContextTests(unittest.TestCase):
     def test_wire_cost_accounts_for_utf8_and_both_json_layers(self):
         for heavy, light in [("한" * 650, "a" * 750), ('"' * 500, "a" * 1100)]:
             with self.subTest(heavy=heavy[0]):
-                self.doc("heavy", heavy)
-                self.doc("light", light)
+                self.memory("heavy", heavy)
+                self.memory("light", light)
                 out, size = self.on_wire({"ids": ["work/heavy", "work/light"], "max_bytes": 3000})
                 self.assertLessEqual(3000 - size, 4)
                 self.assertLessEqual(size, 3000)
@@ -87,31 +87,31 @@ class ContextTests(unittest.TestCase):
                 self.assertEqual(out["items"][1]["body"], light)
 
     def test_section_reservations_follow_actual_remaining_demand(self):
-        self.doc("early", "a" * 5000)
-        self.doc("last", "marker")
+        self.memory("early", "a" * 5000)
+        self.memory("last", "marker")
         out, _ = self.on_wire({"ids": ["work/early"], "query": "marker", "max_bytes": 6500})
         self.assertFalse(out["truncated"])
         self.assertEqual(out["hits"][0]["body"], "marker")
-        (self.root / "HORIZON.md").write_text("h" * 5500)
+        (self.root / "COMPASS.md").write_text("h" * 5500)
         out, _ = self.on_wire({"orient": True, "query": "marker"})
         self.assertFalse(out["truncated"])
         for tail in [{}, {"ids": ["work/last"]}, {"ids": ["work/missing"]}, {"query": "marker"}]:
             with self.subTest(tail=tail):
                 out, size = self.on_wire({"orient": True, "max_bytes": 2000, **tail})
-                self.assertTrue(out["orient"]["horizon_truncated"])
+                self.assertTrue(out["orient"]["compass_truncated"])
                 self.assertTrue(1980 <= size <= 2000)
                 if "ids" in tail:
                     self.assertEqual([r["id"] for r in out["items"]], tail["ids"])
                 if "query" in tail:
                     self.assertEqual(out["hits"][0]["body"], "marker")
 
-    def test_short_map_releases_room_for_domain_metadata(self):
-        self.doc("a", "one")
-        (self.root / "MAP.md").write_text("# Map\n## work\n- `work/a` [entity]: one\n")
-        (self.root / "HORIZON.md").write_text("y" * 7000)
-        out, size = self.on_wire({"orient": True, "include_map": True, "max_bytes": 2000})
+    def test_short_atlas_releases_room_for_domain_metadata(self):
+        self.memory("a", "one")
+        (self.root / "ATLAS.md").write_text("# Atlas\n## work\n- `work/a` [entity]: one\n")
+        (self.root / "COMPASS.md").write_text("y" * 7000)
+        out, size = self.on_wire({"orient": True, "include_atlas": True, "max_bytes": 2000})
         self.assertEqual(out["orient"]["domains"][0]["domain"], "work")
-        self.assertEqual(out["orient"]["map"], (self.root / "MAP.md").read_text())
+        self.assertEqual(out["orient"]["atlas"], (self.root / "ATLAS.md").read_text())
         self.assertTrue(1997 <= size <= 2000)
 
     def test_boundary_errors_list_accepted_values_and_keys(self):
@@ -147,8 +147,8 @@ class ContextTests(unittest.TestCase):
                     server.call_tool(legacy, {})
         for args in [{"max_bytes": True}, {"limit": "8"}, {"hops": 3}, {"max_bytes": 1999},
                      {"limit": 31}, {"max_bytes": 32001}, {"ids": ["x"] * 11}, {"ids": "x"},
-                     {"ids": [3]}, {"ids": ["../HORIZON"]}, {"ids": ["/outside"]},
-                     {"include_pending": 0}, {"domain": 4}, {"kind": "nope"}, {"query": " "},
+                     {"ids": [3]}, {"ids": ["../COMPASS"]}, {"ids": ["/outside"]},
+                     {"include_fresh": 0}, {"domain": 4}, {"kind": "nope"}, {"query": " "},
                      {"query": ["x"]}, {"orient": None}, {"unexpected": "field"}]:
             with self.subTest(args=args), self.assertRaises(ValueError):
                 self.context(args)
@@ -156,68 +156,68 @@ class ContextTests(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 self.server.call_tool("mem_capture", args)
 
-    def test_pending_recent_order_limit_and_opt_out(self):
+    def test_fresh_recent_order_limit_and_opt_out(self):
         for i in range(1, 20):
             self.capture_file(f"filename{i}", f"cap{i}", day=i)
         orient = self.context({})["orient"]
-        self.assertEqual(orient["pending_count"], 19)
-        recent = orient["pending_recent"]
+        self.assertEqual(orient["fresh_count"], 19)
+        recent = orient["fresh_recent"]
         self.assertEqual([r["id"] for r in recent], [f"cap{i}" for i in range(19, 4, -1)])
         self.assertEqual(recent[0], {"id": "cap19", "created_at": "2026-01-19", "actor": "author",
                                      "kind": "fact", "domain": "work", "summary": "새 소식 둘째 줄"})
-        self.assertNotIn("pending_recent", self.context({"include_pending": False})["orient"])
+        self.assertNotIn("fresh_recent", self.context({"include_fresh": False})["orient"])
         self.assertNotIn("orient", self.context({"query": "새 소식"}))
         self.assertIn("orient", self.context({"query": "새 소식", "orient": True}))
 
-    def test_direct_ids_read_current_files_without_enumerating_unrelated_docs(self):
-        path = self.doc("fresh", "This is the old body")
-        self.doc("broken", "ignored").write_bytes(b"\xff")
+    def test_direct_ids_read_current_files_without_enumerating_unrelated_memories(self):
+        path = self.memory("fresh", "This is the old body")
+        self.memory("broken", "ignored").write_bytes(b"\xff")
         self.capture_file("direct", "direct")
         path.write_text("This is the current body")
-        with patch("engram.context.load_doc", wraps=load_doc) as loader, \
+        with patch("engram.context.load_memory", wraps=load_memory) as loader, \
                 patch("engram.context.load_index_file", wraps=load_index_file) as capture_loader:
             out = self.context({"ids": ["work/fresh", "direct", "work/missing"]})
         self.assertEqual(loader.call_count, 2)
         self.assertEqual(capture_loader.call_count, 1)
         self.assertEqual([item.get("body") for item in out["items"]], ["This is the current body", "새 소식\n둘째 줄", None])
         self.assertNotIn("scan_errors", out)
-        self.assertEqual(self.ro.read({"id": "work/fresh"})["scan_errors"][0]["code"], "BAD_DOC")
+        self.assertEqual(self.ro.read({"id": "work/fresh"})["scan_errors"][0]["code"], "BAD_MEMORY")
 
     def test_cli_read_parses_one_current_file_and_preserves_first_match(self):
-        source = self.doc("same", "first matching node", directory="nodes/models")
-        self.doc("same", "later model", directory="models")
+        source = self.memory("same", "first matching memory", directory="memories/lenses")
+        self.memory("same", "later lens", directory="lenses")
         for i in range(12):
-            self.doc(f"unrelated{i}", "unchanged")
+            self.memory(f"unrelated{i}", "unchanged")
         cap = self.capture_file("a_import", "samecap")
-        self.capture_file("z_import", "samecap").write_text(json.dumps({"capture_id": "samecap", "text": "later"}))
-        cold_doc = self.ro.read({"id": "models/same"})
+        self.capture_file("z_import", "samecap").write_text(json.dumps({"trace_id": "samecap", "text": "later"}))
+        cold_memory = self.ro.read({"id": "lenses/same"})
         cold_cap = self.ro.read({"id": "samecap"})
-        self.assertEqual(cold_doc["rel_path"], source.relative_to(self.root).as_posix())
+        self.assertEqual(cold_memory["rel_path"], source.relative_to(self.root).as_posix())
         self.assertEqual(cold_cap["rel_path"], cap.relative_to(self.root).as_posix())
         self.server.index.sync(embed_missing=False)
-        for target, cold in [("models/same", cold_doc), ("samecap", cold_cap)]:
+        for target, cold in [("lenses/same", cold_memory), ("samecap", cold_cap)]:
             with self.subTest(target=target), patch("engram.mcp_server.load_index_file", wraps=load_index_file) as loader:
                 self.assertEqual(self.ro.read({"id": target}), cold)
                 self.assertEqual(loader.call_count, 1)
                 self.assertEqual(loader.call_args.args[1], cold["rel_path"])
 
     def test_cli_read_includes_changed_unrelated_errors_with_original_scope(self):
-        self.doc("active", "valid")
-        path = self.doc("damaged", "original")
+        self.memory("active", "valid")
+        path = self.memory("damaged", "original")
         self.capture_file("c", "cap")
         self.server.index.sync(embed_missing=False)
         path.write_bytes(b"\xff")
-        bad_cap = self.root / "captures/inbox/unreadable.json"
+        bad_cap = self.root / "traces/fresh/unreadable.json"
         bad_cap.write_text("broken")
         args = {"id": "work/active"}
         with patch("engram.mcp_server.load_index_file", wraps=load_index_file) as loader:
-            doc = self.ro.read(args)
-            self.assertEqual([r["code"] for r in doc["scan_errors"]], ["BAD_DOC"])
+            memory = self.ro.read(args)
+            self.assertEqual([r["code"] for r in memory["scan_errors"]], ["BAD_MEMORY"])
             self.assertEqual([c.args[1] for c in loader.call_args_list],
-                             ["nodes/work/active.md", "nodes/work/damaged.md"])
+                             ["memories/work/active.md", "memories/work/damaged.md"])
         cap = self.ro.read({"id": "cap"})
-        self.assertEqual([r["code"] for r in cap["scan_errors"]], ["BAD_DOC", "BAD_CAPTURE"])
-        with self.assertRaisesRegex(OSError, "BAD_CAPTURE"):
+        self.assertEqual([r["code"] for r in cap["scan_errors"]], ["BAD_MEMORY", "BAD_TRACE"])
+        with self.assertRaisesRegex(OSError, "BAD_TRACE"):
             self.ro.read({"id": "missing"})
 
     def test_imported_id_uses_verified_path_and_handles_stale_or_missing_index(self):
@@ -227,65 +227,65 @@ class ContextTests(unittest.TestCase):
         with patch("engram.context.load_index_file", wraps=load_index_file) as capture_loader:
             self.assertEqual(self.context({"ids": ["cap_imported"]})["items"][0]["body"], "새 소식\n둘째 줄")
         self.assertEqual(capture_loader.call_count, 1)
-        path.write_text(json.dumps({"capture_id": "cap_other", "text": "wrong item"}))
+        path.write_text(json.dumps({"trace_id": "cap_other", "text": "wrong item"}))
         self.assertIn("error", self.context({"ids": ["cap_imported"]})["items"][0])
 
-    def test_models_and_archive_are_history_gated(self):
-        self.doc("live", "Active section\n\n## History\nobsolete marker", directory="models")
-        self.doc("old", "archived marker", directory="archive/2025")
-        args = {"ids": ["models/live", "archive/2025/old"]}
+    def test_lenses_and_dormant_are_history_gated(self):
+        self.memory("live", "Active section\n\n## History\nobsolete marker", directory="lenses")
+        self.memory("old", "dormant marker", directory="dormant/2025")
+        args = {"ids": ["lenses/live", "dormant/2025/old"]}
         active = self.context(args)["items"]
         self.assertNotIn("obsolete marker", active[0]["body"])
         self.assertIn("include_history", active[1]["error"])
         full = self.context({**args, "include_history": True})["items"]
         self.assertIn("obsolete marker", full[0]["body"])
-        self.assertEqual(full[1]["body"], "archived marker")
+        self.assertEqual(full[1]["body"], "dormant marker")
 
     def test_scanned_path_shapes_and_shadowing(self):
-        self.doc("same", "node marker", directory="nodes/models")
-        self.doc("past", "node archive marker", directory="nodes/archive")
-        self.doc("lone", "bare node", directory="nodes")
-        self.doc("child", "deep node", directory="nodes/work/team")
-        self.doc("nested", "deep model", directory="models/sub")
-        self.doc("track", "unqualified archive", directory="archive/2025")
+        self.memory("same", "memory marker", directory="memories/lenses")
+        self.memory("past", "memory dormant marker", directory="memories/dormant")
+        self.memory("lone", "bare memory", directory="memories")
+        self.memory("child", "deep memory", directory="memories/work/team")
+        self.memory("nested", "deep lens", directory="lenses/sub")
+        self.memory("track", "unqualified dormant", directory="dormant/2025")
 
-        ids = ["models/same", "archive/past", "nodes/lone", "nodes/work/team/child", "models/sub/nested"]
+        ids = ["lenses/same", "dormant/past", "memories/lone", "memories/work/team/child", "lenses/sub/nested"]
         self.assertEqual([r["body"] for r in self.context({"ids": ids})["items"]],
-                         ["node marker", "node archive marker", "bare node", "deep node", "deep model"])
-        archived = self.context({"ids": ["2025/track"], "include_history": True})["items"][0]
-        self.assertEqual((archived["id"], archived["body"]), ("archive/2025/track", "unqualified archive"))
+                         ["memory marker", "memory dormant marker", "bare memory", "deep memory", "deep lens"])
+        dormant = self.context({"ids": ["2025/track"], "include_history": True})["items"][0]
+        self.assertEqual((dormant["id"], dormant["body"]), ("dormant/2025/track", "unqualified dormant"))
 
-        self.doc("same", "model wins", directory="models")
-        self.doc("past", "archive wins", directory="archive")
-        self.doc("lone", "nested path wins", directory="nodes/nodes")
+        self.memory("same", "lens wins", directory="lenses")
+        self.memory("past", "dormant wins", directory="dormant")
+        self.memory("lone", "nested path wins", directory="memories/memories")
         full = self.context({"ids": ids[:3], "include_history": True})["items"]
-        self.assertEqual([r["body"] for r in full], ["model wins", "archive wins", "nested path wins"])
-        self.assertIn("error", self.context({"ids": ["archive/past"]})["items"][0])
+        self.assertEqual([r["body"] for r in full], ["lens wins", "dormant wins", "nested path wins"])
+        self.assertIn("error", self.context({"ids": ["dormant/past"]})["items"][0])
 
     def test_current_duplicate_capture_winner_in_explicit_ids_and_search(self):
         native = self.capture_file("cap_target", "cap_target")
-        native.write_text(json.dumps({"capture_id": "cap_target", "text": "needle native"}))
+        native.write_text(json.dumps({"trace_id": "cap_target", "text": "needle native"}))
         for i in range(5):
             self.capture_file(f"zz_unrelated{i}", f"unrelated{i}")
         imported = self.capture_file("z_import", "legacy/id")
         self.server.index.sync(embed_missing=False)
         self.assertEqual(self.context({"ids": ["legacy/id"]})["items"][0]["body"], "새 소식\n둘째 줄")
 
-        imported.write_text(json.dumps({"capture_id": "cap_target", "text": "needle current imported"}))
+        imported.write_text(json.dumps({"trace_id": "cap_target", "text": "needle current imported"}))
         with patch("engram.context.load_index_file", wraps=load_index_file) as loader:
             item = self.context({"ids": ["cap_target"]})["items"][0]
         self.assertEqual(item["body"], "needle current imported")
         self.assertEqual(loader.call_count, 1)
         self.assertEqual(self.context({"query": "needle"})["hits"][0]["body"], item["body"])
 
-        imported.write_text(json.dumps({"capture_id": "legacy/id", "text": "slashwinner marker"}))
+        imported.write_text(json.dumps({"trace_id": "legacy/id", "text": "slashwinner marker"}))
         out = self.context({"ids": ["cap_target", "legacy/id"], "query": "slashwinner"})
         self.assertEqual([r["body"] for r in out["items"]], ["needle native", "slashwinner marker"])
         self.assertEqual(out["hits"][0]["body"], out["items"][1]["body"])
 
     def test_hydrates_first_three_compacts_others_and_keeps_debug_opt_in(self):
         for i in range(7):
-            self.doc(f"book{i}", f"commonneedle section {i}")
+            self.memory(f"book{i}", f"commonneedle section {i}")
         out = self.context({"query": "commonneedle", "limit": 7})
         self.assertEqual(len(out["hits"]), 7)
         self.assertEqual([bool(h.get("body")) for h in out["hits"]], [True] * 3 + [False] * 4)
@@ -305,7 +305,7 @@ class ContextTests(unittest.TestCase):
         ]:
             with self.subTest(label=label):
                 body = prefix + marker + " 끝부분" * 4000
-                self.doc("agenda", body)
+                self.memory("agenda", body)
                 hit = self.context({"query": query, "max_bytes": 2000})["hits"][0]
                 self.assertIn(marker, hit["body"])
                 self.assertIn(hit["body"], body)
@@ -315,15 +315,15 @@ class ContextTests(unittest.TestCase):
                 self.assertTrue(body.startswith(exact["body"]))
 
     def test_case_distinct_ids_across_buckets_return_the_exact_body(self):
-        self.doc("Case", "node version", directory="nodes/models")
-        self.doc("case", "model version", directory="models")
-        ids = ["models/Case", "models/case", "models/CASE"]
+        self.memory("Case", "memory version", directory="memories/lenses")
+        self.memory("case", "lens version", directory="lenses")
+        ids = ["lenses/Case", "lenses/case", "lenses/CASE"]
         rows = self.context({"ids": ids})["items"]
-        self.assertEqual([row.get("body") for row in rows], ["node version", "model version", None])
+        self.assertEqual([row.get("body") for row in rows], ["memory version", "lens version", None])
         self.assertIn("error", rows[-1])
 
     def test_hit_body_and_snippet_share_the_ranked_snapshot(self):
-        path = self.doc("snapshot", "needle from the first revision")
+        path = self.memory("snapshot", "needle from the first revision")
         recall = self.ro.recall
 
         def change_after_search(args, **options):
@@ -339,11 +339,11 @@ class ContextTests(unittest.TestCase):
 
     def test_stdio_wire_budget_includes_nested_escaping_and_unicode(self):
         block = '한글😀"\\\t\n' * 1000
-        self.doc("budget", "needle\n" + block)
-        (self.root / "HORIZON.md").write_text(block)
-        (self.root / "MAP.md").write_text("# Map\n## work\n" + block)
-        self.capture_file("pending", "pending")
-        args = {"orient": True, "include_map": True, "ids": ["work/budget"], "query": "needle"}
+        self.memory("budget", "needle\n" + block)
+        (self.root / "COMPASS.md").write_text(block)
+        (self.root / "ATLAS.md").write_text("# Atlas\n## work\n" + block)
+        self.capture_file("fresh", "fresh")
+        args = {"orient": True, "include_atlas": True, "ids": ["work/budget"], "query": "needle"}
         requests = [{"jsonrpc": "2.0", "id": 'quoted"😀' * 5, "method": "tools/call",
                      "params": {"name": "mem_context", "arguments": args if maximum is None else {**args, "max_bytes": maximum}}}
                     for maximum in (2000, None, 12000, 32000)]
@@ -356,14 +356,14 @@ class ContextTests(unittest.TestCase):
             self.assertFalse(reply["isError"])
             payload = json.loads(reply["content"][0]["text"])
             self.assertTrue(payload["truncated"])
-            self.assertTrue(payload["orient"]["map_truncated"])
-            self.assertEqual(payload["orient"]["pending_recent"][0]["id"], "pending")
+            self.assertTrue(payload["orient"]["atlas_truncated"])
+            self.assertEqual(payload["orient"]["fresh_recent"][0]["id"], "fresh")
             self.assertTrue(payload["items"][0]["body_truncated"])
             if maximum >= 9000:
                 self.assertTrue(payload["hits"][0]["body"])
 
     def test_capture_stays_local_and_immediately_searchable(self):
-        self.doc("match", "local exact-needle marker")
+        self.memory("match", "local exact-needle marker")
         server = EngramMCPServer(self.root, embed_config=EmbedConfig(enabled=True))
         with patch.object(GeminiEmbedder, "embed", side_effect=AssertionError("unexpected query embedding")), \
              patch.object(GeminiEmbedder, "embed_batch", side_effect=AssertionError("unexpected document embedding")):
@@ -371,4 +371,4 @@ class ContextTests(unittest.TestCase):
         self.assertTrue(out["indexed_immediately"])
         self.assertIn("work/match", [r["id"] for r in out["related_candidates"]])
         hits = self.context({"query": "fresh capture"})["hits"]
-        self.assertIn(out["capture_id"], [hit["id"] for hit in hits])
+        self.assertIn(out["trace_id"], [hit["id"] for hit in hits])

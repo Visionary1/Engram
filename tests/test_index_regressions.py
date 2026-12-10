@@ -20,7 +20,7 @@ from engram.index import EngramIndex
 from engram.lint import lint_vault
 from engram.mcp_server import EngramMCPServer
 from engram.types import EmbedConfig
-from engram.vault import MIGRATION_MARKER, MigrationRecoveryRequired, VaultBoundaryError, init_vault, write_capture, write_map
+from engram.vault import MIGRATION_MARKER, MigrationRecoveryRequired, VaultBoundaryError, init_vault, write_trace, write_atlas
 
 
 class IndexRegressionTests(unittest.TestCase):
@@ -29,9 +29,9 @@ class IndexRegressionTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.vault = Path(tmp.name) / "vault"
         init_vault(self.vault, ["life"], init_git=False)
-        self.doc = self.vault / "nodes/life/note.md"
-        self.doc.write_text("---\ntitle: Note\nkind: entity\nsummary: amber\nupdated: 2026-12-10\n---\namber\n")
-        write_map(self.vault)
+        self.memory = self.vault / "memories/life/note.md"
+        self.memory.write_text("---\ntitle: Note\nkind: entity\nsummary: amber\nupdated: 2026-12-10\n---\namber\n")
+        write_atlas(self.vault)
         self.idx = EngramIndex(self.vault, EmbedConfig(enabled=False))
         self.index_dir = self.vault / ".index"
         self.db = self.idx.db_path
@@ -45,27 +45,27 @@ class IndexRegressionTests(unittest.TestCase):
     def test_partial_scan_rebuild_keeps_last_good_generation_and_reports_errors(self):
         self.idx.sync()
         previous = self.files()
-        self.doc.write_bytes(b"\xff")
-        bad = self.vault / "captures/inbox/bad.json"
+        self.memory.write_bytes(b"\xff")
+        bad = self.vault / "traces/fresh/bad.json"
         bad.write_text("{")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             status = cli.main(["--vault", str(self.vault), "--no-embed", "reindex", "--rebuild"])
         self.assertEqual(status, 1)
         errors = {e["path"] for e in json.loads(out.getvalue())["scan_errors"]}
-        self.assertEqual(errors, {"nodes/life/note.md", "captures/inbox/bad.json"})
+        self.assertEqual(errors, {"memories/life/note.md", "traces/fresh/bad.json"})
         self.assertEqual(self.files(), previous)
         for mode in ("ro", "rw"):
             server = EngramMCPServer(self.vault, mode=mode, embed_config=EmbedConfig(enabled=False))
             result = server.recall({"query": "amber"})
             self.assertEqual({e["path"] for e in result["scan_errors"]}, errors)
             orient = server.orient({})
-            self.assertEqual([e["path"] for e in orient["scan_errors"]], ["captures/inbox/bad.json"])
+            self.assertEqual([e["path"] for e in orient["scan_errors"]], ["traces/fresh/bad.json"])
 
     def test_failed_rebuild_keeps_last_good_database_and_removes_staging_files(self):
         self.idx.sync()
         previous = self.files()
-        with patch.object(self.idx, "_upsert_doc", side_effect=sqlite3.DatabaseError("failed insertion")):
+        with patch.object(self.idx, "_upsert_memory", side_effect=sqlite3.DatabaseError("failed insertion")):
             with self.assertRaisesRegex(sqlite3.DatabaseError, "failed insertion"):
                 self.idx.sync(force_rebuild=True)
         self.assertEqual(self.files(), previous)
@@ -74,31 +74,31 @@ class IndexRegressionTests(unittest.TestCase):
         self.assertEqual(self.idx.recall("amber").hits[0].id, "life/note")
 
     def test_partial_regular_sync_never_publishes_other_changes(self):
-        cap = write_capture(self.vault, mode="rw", text="previous capture")
+        cap = write_trace(self.vault, mode="rw", text="previous capture")
         self.idx.sync()
         previous = self.files()
         (self.vault / cap.rel_path).unlink()
-        self.doc.write_bytes(b"\xff")
-        changed = self.doc.with_name("current.md")
+        self.memory.write_bytes(b"\xff")
+        changed = self.memory.with_name("current.md")
         changed.write_text("---\ntitle: Current\nkind: entity\nsummary: violet\n---\nviolet\n")
         result = self.idx.recall("violet")
-        self.assertEqual([err.path for err in result.scan_errors], ["nodes/life/note.md"])
+        self.assertEqual([err.path for err in result.scan_errors], ["memories/life/note.md"])
         self.assertEqual([hit.id for hit in result.hits], ["life/current"])
-        self.assertEqual(result.pending_captures, 0)
+        self.assertEqual(result.fresh_traces, 0)
         self.assertEqual(self.files(), previous)
 
-        self.doc.unlink()
-        (self.vault / "captures/inbox/bad.json").write_text("{")
+        self.memory.unlink()
+        (self.vault / "traces/fresh/bad.json").write_text("{")
         info = self.idx.sync()
-        self.assertEqual([err["path"] for err in info["scan_errors"]], ["captures/inbox/bad.json"])
+        self.assertEqual([err["path"] for err in info["scan_errors"]], ["traces/fresh/bad.json"])
         self.assertEqual(self.files(), previous)
 
     def test_partial_first_sync_serves_current_data_without_publishing_a_database(self):
-        (self.vault / "captures/inbox/bad.json").write_text("{")
+        (self.vault / "traces/fresh/bad.json").write_text("{")
         result = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False)).recall({"query": "amber"}
         )
         self.assertEqual([hit["id"] for hit in result["hits"]], ["life/note"])
-        self.assertEqual([err["path"] for err in result["scan_errors"]], ["captures/inbox/bad.json"])
+        self.assertEqual([err["path"] for err in result["scan_errors"]], ["traces/fresh/bad.json"])
         self.assertFalse(self.db.exists())
 
     def test_rebuild_preserves_valid_vectors_and_discards_bad_or_stale_rows_offline(self):
@@ -108,7 +108,7 @@ class IndexRegressionTests(unittest.TestCase):
         with patch.object(idx.embedder, "embed_batch", return_value=[vector]):
             self.assertEqual(idx.sync(embed_missing=True)["embedded_now"], 1)
         with contextlib.closing(sqlite3.connect(self.db)) as conn:
-            h = conn.execute("SELECT content_hash FROM docs WHERE id = 'life/note'").fetchone()[0]
+            h = conn.execute("SELECT content_hash FROM memories WHERE id = 'life/note'").fetchone()[0]
             with conn:
                 conn.executemany("INSERT INTO embedding_cache VALUES (?, ?, ?, ?)", [
                     (h, "second-model", 2, vector.tobytes()),
@@ -117,7 +117,7 @@ class IndexRegressionTests(unittest.TestCase):
                     ("stale", "test", 2, vector.tobytes()),
                 ])
 
-        self.doc.with_name("another.md").write_text(self.doc.read_text().replace("amber", "jade"))
+        self.memory.with_name("another.md").write_text(self.memory.read_text().replace("amber", "jade"))
         with patch.object(idx.embedder, "embed_batch", side_effect=EmbeddingError(None, "offline")) as embed:
             info = idx.sync(force_rebuild=True, embed_missing=True)
         self.assertEqual(info["embed_error"], "offline")
@@ -157,7 +157,7 @@ class IndexRegressionTests(unittest.TestCase):
 import array, os, sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 assert db.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal'
-h, = db.execute('SELECT content_hash FROM docs WHERE id = ?', ('life/note',)).fetchone()
+h, = db.execute('SELECT content_hash FROM memories WHERE id = ?', ('life/note',)).fetchone()
 db.executemany('INSERT OR REPLACE INTO embedding_cache VALUES (?, ?, ?, ?)',
                [(key, 'legacy', 2, array.array('f', [1, 0]).tobytes()) for key in (h, 'historical')])
 db.commit()
@@ -177,7 +177,7 @@ os._exit(0)
                     with contextlib.closing(sqlite3.connect(self.db)) as db:
                         self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("delete",))
                         rows = dict(db.execute("SELECT content_hash, vec FROM embedding_cache"))
-                        h, = db.execute("SELECT content_hash FROM docs WHERE id = 'life/note'").fetchone()
+                        h, = db.execute("SELECT content_hash FROM memories WHERE id = 'life/note'").fetchone()
                         expected_keys = {h} if rebuild else {h, "historical"}
                         self.assertEqual(rows, {k: array.array("f", [1, 0]).tobytes() for k in expected_keys})
 
@@ -187,37 +187,37 @@ os._exit(0)
         with contextlib.closing(sqlite3.connect(self.db)) as reader:
             reader.execute("PRAGMA journal_mode=WAL")
             reader.execute("BEGIN")
-            self.assertEqual(reader.execute("SELECT count(*) FROM docs").fetchone(), (1,))
-            self.doc.with_name("current.md").write_text(self.doc.read_text().replace("amber", "violet"))
+            self.assertEqual(reader.execute("SELECT count(*) FROM memories").fetchone(), (1,))
+            self.memory.with_name("current.md").write_text(self.memory.read_text().replace("amber", "violet"))
             result = server.call_tool("mem_capture", {"text": "violet observation", "actor": "tester"})
             self.assertTrue(result["indexed_immediately"], result)
             self.assertEqual([x["id"] for x in result["related_candidates"]], ["life/current"])
             with self.assertRaises(sqlite3.OperationalError):
                 self.idx.sync(force_rebuild=True)
-            self.assertEqual(reader.execute("SELECT count(*) FROM docs").fetchone(), (1,))
-            self.assertEqual(self.idx.find_related_docs("violet")[0]["id"], "life/current")
+            self.assertEqual(reader.execute("SELECT count(*) FROM memories").fetchone(), (1,))
+            self.assertEqual(self.idx.find_related_memories("violet")[0]["id"], "life/current")
             self.assertFalse(list(self.index_dir.glob(".rebuild-*")))
 
         self.idx.sync(force_rebuild=True)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("delete",))
-            self.assertEqual(db.execute("SELECT count(*) FROM captures").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM traces").fetchone(), (1,))
 
     def test_rebuild_protects_cache_snapshot_and_idle_handles_see_publication(self):
         self.idx.sync()
-        self.doc.write_text(self.doc.read_text().replace("amber", "violet"))
-        original = self.idx._upsert_doc
+        self.memory.write_text(self.memory.read_text().replace("amber", "violet"))
+        original = self.idx._upsert_memory
         with contextlib.closing(sqlite3.connect(self.db, timeout=0)) as other:
-            self.assertEqual(other.execute("SELECT summary FROM docs").fetchone(), ("amber",))
+            self.assertEqual(other.execute("SELECT summary FROM memories").fetchone(), ("amber",))
 
-            def insert(conn, doc):
+            def insert(conn, memory):
                 with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
                     other.execute("BEGIN IMMEDIATE")
-                return original(conn, doc)
+                return original(conn, memory)
 
-            with patch.object(self.idx, "_upsert_doc", side_effect=insert):
+            with patch.object(self.idx, "_upsert_memory", side_effect=insert):
                 self.idx.sync(force_rebuild=True)
-            self.assertEqual(other.execute("SELECT summary FROM docs").fetchone(), ("violet",))
+            self.assertEqual(other.execute("SELECT summary FROM memories").fetchone(), ("violet",))
 
     def test_rebuild_replaces_read_only_rollback_db_and_retains_live_vectors(self):
         self._assert_read_only_rebuild_preserves_cache("delete")
@@ -230,11 +230,11 @@ os._exit(0)
         blob = array.array("f", [0.0, 1.0]).tobytes()
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("PRAGMA journal_mode=" + journal_mode).fetchone(), (journal_mode,))
-            h, = db.execute("SELECT content_hash FROM docs WHERE id = 'life/note'").fetchone()
+            h, = db.execute("SELECT content_hash FROM memories WHERE id = 'life/note'").fetchone()
             db.execute("INSERT INTO embedding_cache VALUES (?, 'offline', 2, ?)", (h, blob))
             db.commit()
         self.db.chmod(0o444)
-        self.doc.with_name("new.md").write_text(self.doc.read_text().replace("amber", "violet"))
+        self.memory.with_name("new.md").write_text(self.memory.read_text().replace("amber", "violet"))
         with self.db.open("rb") as original:
             previous = original.read()
             if journal_mode == "wal":
@@ -249,7 +249,7 @@ os._exit(0)
             self.assertEqual(os.fstat(original.fileno()).st_mode & 0o777, 0o444)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("delete",))
-            self.assertEqual(db.execute("SELECT count(*) FROM docs").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT count(*) FROM memories").fetchone(), (2,))
             self.assertEqual(list(db.execute("SELECT * FROM embedding_cache")), [(h, "offline", 2, blob)])
 
     def test_read_only_rebuild_refuses_any_sidecar_and_unverified_header(self):
@@ -279,21 +279,21 @@ os._exit(0)
 
     def test_read_only_rebuild_refuses_writer_journal_created_during_staging(self):
         self.idx.sync()
-        insert = self.idx._upsert_doc
+        insert = self.idx._upsert_memory
         with contextlib.closing(sqlite3.connect(self.db, timeout=0)) as writer:
-            writer.execute("SELECT count(*) FROM docs").fetchone()
+            writer.execute("SELECT count(*) FROM memories").fetchone()
             self.db.chmod(0o444)
             if os.access(self.db, os.W_OK):
                 self.skipTest("current user can write a mode-0444 file")
             original = self.db.stat()
 
-            def write_during_rebuild(conn, doc):
-                writer.execute("UPDATE docs SET summary='external'")
+            def write_during_rebuild(conn, memory):
+                writer.execute("UPDATE memories SET summary='external'")
                 with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
                     writer.commit()
-                return insert(conn, doc)
+                return insert(conn, memory)
 
-            with patch.object(self.idx, "_upsert_doc", side_effect=write_during_rebuild):
+            with patch.object(self.idx, "_upsert_memory", side_effect=write_during_rebuild):
                 with self.assertRaisesRegex(sqlite3.OperationalError, "journal sidecars"):
                     self.idx.sync(force_rebuild=True)
             self.assertTrue(os.path.samestat(original, self.db.stat()))
@@ -307,19 +307,19 @@ os._exit(0)
         if os.access(self.db, os.W_OK):
             self.skipTest("current user can write a mode-0444 file")
         original = self.db.stat()
-        insert = self.idx._upsert_doc
+        insert = self.idx._upsert_memory
         sidecar = self.db.with_suffix(".db-wal")
         for change, message in (("sidecar", "journal sidecars"), ("mtime", "index changed")):
             with self.subTest(change=change):
-                def insert_with_change(conn, doc):
+                def insert_with_change(conn, memory):
                     self.assertFalse(sidecar.exists())
                     if change == "sidecar":
                         sidecar.touch()
                     else:
                         os.utime(self.db, ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000_000))
-                    return insert(conn, doc)
+                    return insert(conn, memory)
 
-                with patch.object(self.idx, "_upsert_doc", side_effect=insert_with_change):
+                with patch.object(self.idx, "_upsert_memory", side_effect=insert_with_change):
                     with self.assertRaisesRegex(sqlite3.OperationalError, message):
                         self.idx.sync(force_rebuild=True)
                 self.assertTrue(os.path.samestat(self.db.stat(), original))
@@ -328,9 +328,9 @@ os._exit(0)
 
     def test_read_only_cache_is_side_effect_free_and_uses_only_checkpointed_vectors(self):
         cfg = EmbedConfig(model="test", dim=2, enabled=True)
-        duplicate = self.doc.with_name("second.md")
-        duplicate.write_text(self.doc.read_text().replace("Note", "Second"))
-        write_map(self.vault)
+        duplicate = self.memory.with_name("second.md")
+        duplicate.write_text(self.memory.read_text().replace("Note", "Second"))
+        write_atlas(self.vault)
         vector = array.array("f", [1.0, 0.0])
         with patch.object(GeminiEmbedder, "embed_batch", side_effect=lambda texts, **kw: [vector] * len(texts)):
             EngramIndex(self.vault, cfg).sync(embed_missing=True)

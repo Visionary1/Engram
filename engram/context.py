@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .index import _connect_ro, body_match_offset
-from .types import VALID_CAPTURE_KINDS, VALID_NODE_KINDS, CaptureRecord, ScanError
+from .types import VALID_CAPTURE_KINDS, VALID_MEMORY_KINDS, TraceRecord, ScanError
 from .vault import (
     _file_stamp,
     _scan_paths,
-    doc_id_from_rel_path,
-    load_doc,
+    memory_id_from_rel_path,
+    load_memory,
     load_index_file,
     vault_generation_lock,
 )
@@ -28,9 +28,9 @@ CONTEXT_PROPERTIES = {
     "ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 10},
     "orient": {"type": "boolean", "description": "Include orientation. Defaults on when query and ids are absent."},
     "domain": {"type": "string", "minLength": 1},
-    "kind": {"type": "string", "enum": sorted(VALID_NODE_KINDS | VALID_CAPTURE_KINDS | {"model"})},
-    "include_map": {"type": "boolean", "default": False},
-    "include_pending": {"type": "boolean", "default": True, "description": "List recent captures in orientation."},
+    "kind": {"type": "string", "enum": sorted(VALID_MEMORY_KINDS | VALID_CAPTURE_KINDS | {"lens"})},
+    "include_atlas": {"type": "boolean", "default": False},
+    "include_fresh": {"type": "boolean", "default": True, "description": "List recent traces in orientation."},
     "include_history": {"type": "boolean", "default": False},
     "hops": {"type": "integer", "minimum": 0, "maximum": 2, "default": 0},
     "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 8},
@@ -40,7 +40,7 @@ CONTEXT_PROPERTIES = {
 CONTEXT_TOOL = {
     "name": "mem_context",
     "description": "Orient to the vault, search by query, or read exact ids in one bounded response. "
-                   "Use orient=true to combine orientation with retrieval. Archived material requires include_history.",
+                   "Use orient=true to combine orientation with retrieval. Dormant material requires include_history.",
     "inputSchema": {"type": "object", "properties": CONTEXT_PROPERTIES, "additionalProperties": False},
 }
 
@@ -90,39 +90,39 @@ class ItemReader:
         self.server = server
         self.root = server.vault_path
         self.history = history
-        self.capture_files: dict[Path, str] | None = None
-        self.capture_manifest: dict[str, tuple[str, str]] = {}
-        self.loaded: dict[str, CaptureRecord | None] = {}
+        self.trace_files: dict[Path, str] | None = None
+        self.trace_manifest: dict[str, tuple[str, str]] = {}
+        self.loaded: dict[str, TraceRecord | None] = {}
         self.errors = []
 
-    def capture(self, target: str) -> CaptureRecord | None:
-        if self.capture_files is None:
+    def trace(self, target: str) -> TraceRecord | None:
+        if self.trace_files is None:
             # An edited import can supersede even a generated file bearing the exact requested ID.
-            # Probe only inbox metadata; unchanged unrelated files never need parsing.
-            files, errors = _scan_paths(self.root, self.root / "captures/inbox", ".json", recursive=False)
+            # Probe only fresh metadata; unchanged unrelated files never need parsing.
+            files, errors = _scan_paths(self.root, self.root / "traces/fresh", ".json", recursive=False)
             self.errors.extend(errors)
-            self.capture_files = {p.relative_to(self.root): _file_stamp(st) for p, st in files.items()}
+            self.trace_files = {p.relative_to(self.root): _file_stamp(st) for p, st in files.items()}
             try:
                 with _connect_ro(self.root, self.server.index.db_path, immutable=True) as conn:
                     rows = conn.execute("SELECT rel_path, stamp, record_id FROM file_manifest "
-                                        "WHERE rel_path GLOB 'captures/inbox/*'")
-                    self.capture_manifest = {path: (stamp, item_id) for path, stamp, item_id in rows}
+                                        "WHERE rel_path GLOB 'traces/fresh/*'")
+                    self.trace_manifest = {path: (stamp, item_id) for path, stamp, item_id in rows}
             except (OSError, sqlite3.Error):
                 pass  # Cold vault or unavailable cache. Canonical JSON still resolves imported IDs.
 
-        for path in reversed(self.capture_files):
+        for path in reversed(self.trace_files):
             rel = path.as_posix()
-            stamp = self.capture_files[path]
-            known = self.capture_manifest.get(rel)
+            stamp = self.trace_files[path]
+            known = self.trace_manifest.get(rel)
             if known and known[0] == stamp and known[1] != target:
                 continue
             if rel not in self.loaded:
                 record, error = load_index_file(self.root, rel, expected_stamp=stamp)
                 if error:
                     self.errors.append(error)
-                self.loaded[rel] = record if isinstance(record, CaptureRecord) else None
+                self.loaded[rel] = record if isinstance(record, TraceRecord) else None
             record = self.loaded[rel]
-            if record and record.capture_id == target:
+            if record and record.trace_id == target:
                 return record
         return None
 
@@ -130,46 +130,46 @@ class ItemReader:
         parts = target.split("/")
         candidates = []
         if len(parts) == 2:
-            candidates.append(Path("nodes") / (target + ".md"))
-        if len(parts) >= 2 and parts[0] in {"nodes", "models", "archive"}:
+            candidates.append(Path("memories") / (target + ".md"))
+        if len(parts) >= 2 and parts[0] in {"memories", "lenses", "dormant"}:
             candidates.append(Path(target + ".md"))
 
-        # Full scans visit nodes, then models, then archive; each bucket sorts its paths.
-        bucket_order = {"nodes": 0, "models": 1, "archive": 2}
+        # Full scans visit memories, then lenses, then dormant; each bucket sorts its paths.
+        bucket_order = {"memories": 0, "lenses": 1, "dormant": 2}
         for path in sorted(candidates, key=lambda p: (bucket_order[p.parts[0]], p), reverse=True):
-            if doc_id_from_rel_path(path)[0] != target:
+            if memory_id_from_rel_path(path)[0] != target:
                 continue
             try:
-                doc = load_doc(self.root, self.root / path, exact_spelling=True)
+                memory = load_memory(self.root, self.root / path, exact_spelling=True)
             except FileNotFoundError:
                 continue
             except (UnicodeDecodeError, OSError) as exc:
-                code = "BAD_DOC" if isinstance(exc, UnicodeDecodeError) else "INSPECTION_BLOCKED"
+                code = "BAD_MEMORY" if isinstance(exc, UnicodeDecodeError) else "INSPECTION_BLOCKED"
                 self.errors.append(ScanError(path=path.as_posix(), detail=f"{type(exc).__name__}: {exc}", code=code))
                 continue
-            if doc.status == "archived" and not self.history:
-                return {"id": target, "error": "Archived document requires include_history=true"}
-            body = doc.active_body
-            if self.history and doc.history_body:
-                body = (body + "\n\n" + doc.history_body).strip()
-            return {"id": doc.id, "source_type": "doc", "title": doc.title, "kind": doc.kind,
-                    "domain": doc.domain, "updated": doc.updated, "summary": doc.summary, "body": body,
-                    **({"source_chat": doc.source_chat} if doc.source_chat is not None else {})}
+            if memory.status == "dormant" and not self.history:
+                return {"id": target, "error": "Dormant document requires include_history=true"}
+            body = memory.active_body
+            if self.history and memory.history_body:
+                body = (body + "\n\n" + memory.history_body).strip()
+            return {"id": memory.id, "source_type": "memory", "title": memory.title, "kind": memory.kind,
+                    "domain": memory.domain, "updated": memory.updated, "summary": memory.summary, "body": body,
+                    **({"source_chat": memory.source_chat} if memory.source_chat is not None else {})}
         return None
 
     def get(self, target: str) -> dict:
-        doc = self.document(target)
-        if doc is not None:
-            return doc
-        cap = self.capture(target)
+        memory = self.document(target)
+        if memory is not None:
+            return memory
+        cap = self.trace(target)
         if cap:
-            return {"id": target, "source_type": "capture", "kind": cap.kind, "domain": cap.domain,
+            return {"id": target, "source_type": "trace", "kind": cap.kind, "domain": cap.domain,
                     "updated": cap.created_at, "actor": cap.actor, "body": cap.text,
                     **({"source_chat": cap.source_chat} if cap.source_chat is not None else {})}
-        if self.history and not target.startswith("archive/"):
-            doc = self.document("archive/" + target)
-            if doc is not None:
-                return doc
+        if self.history and not target.startswith("dormant/"):
+            memory = self.document("dormant/" + target)
+            if memory is not None:
+                return memory
         return {"id": target, "error": "Memory item not found"}
 
 
@@ -245,11 +245,11 @@ def _orientation_reserve(source: dict, arrays: tuple[str, ...], texts: tuple[str
     for field in arrays:
         used += _row_demand(source[field], limit - used)
     for field in texts:
-        if field == "map" and not source["map_included"]:
+        if field == "atlas" and not source["atlas_included"]:
             continue
         value = source[field]
-        # A full map replaces the provisional truncation marker.
-        credit = _wire_bytes({"map_truncated": True}) - 1 if field == "map" else 0
+        # A full atlas replaces the provisional truncation marker.
+        credit = _wire_bytes({"atlas_truncated": True}) - 1 if field == "atlas" else 0
         if len(value) >= limit - used + credit:
             return limit
         used += _wire_bytes({field: value}) - 1 - credit
@@ -258,18 +258,20 @@ def _orientation_reserve(source: dict, arrays: tuple[str, ...], texts: tuple[str
 
 def _orientation(budget: Budget, source: dict, ceiling: int) -> None:
     orient = budget.out["orient"] = {
-        key: source[key] for key in ("mode", "pending_count", "total_active_docs", "map_included", "map_bytes")
+        key: source[key] for key in ("mode", "fresh_count", "total_active_memories", "atlas_included", "atlas_bytes")
     }
     orient["vault"] = source["vault"][:128]
-    for field in ("models", "workflows", "domains", "pending_recent"):
+    if "atlas_hint" in source:
+        orient["atlas_hint"] = source["atlas_hint"]
+    for field in ("lenses", "workflows", "domains", "fresh_recent"):
         if field in source:
             orient[field] = []
     # A small complete orientation should use every available byte before resorting to quotas.
-    fields = ["domains", "models", "workflows", "horizon"]
-    if source["map_included"]:
-        fields.append("map")
-    if "pending_recent" in source:
-        fields.append("pending_recent")
+    fields = ["domains", "lenses", "workflows", "compass"]
+    if source["atlas_included"]:
+        fields.append("atlas")
+    if "fresh_recent" in source:
+        fields.append("fresh_recent")
     if all(len(source[key]) <= ceiling for key in fields):
         complete = {**orient, **{k: source[k] for k in fields}}
         budget.out["orient"] = complete
@@ -277,34 +279,34 @@ def _orientation(budget: Budget, source: dict, ceiling: int) -> None:
             return
         budget.out["orient"] = orient
 
-    # Reserve room for the horizon and recent observations before an unusually large map.
-    for field in ("pending_recent", "domains", "models", "workflows"):
+    # Reserve room for the compass and recent observations before an unusually large atlas.
+    for field in ("fresh_recent", "domains", "lenses", "workflows"):
         if source.get(field):
             orient[field + "_omitted"] = len(source[field])
-    if source["map_included"]:
-        orient["map_truncated"] = True
+    if source["atlas_included"]:
+        orient["atlas_truncated"] = True
     remaining = ceiling - budget.size()
-    if source.get("pending_recent"):
-        reserve = _orientation_reserve(source, ("workflows", "domains", "models"), ("horizon", "map"),
+    if source.get("fresh_recent"):
+        reserve = _orientation_reserve(source, ("workflows", "domains", "lenses"), ("compass", "atlas"),
                                        remaining - remaining // 3)
         bound = ceiling - reserve
-        for row in source["pending_recent"]:
-            if not budget.append(orient["pending_recent"], row, bound):
+        for row in source["fresh_recent"]:
+            if not budget.append(orient["fresh_recent"], row, bound):
                 break
-        orient["pending_recent_omitted"] -= len(orient["pending_recent"])
+        orient["fresh_recent_omitted"] -= len(orient["fresh_recent"])
     remaining = ceiling - budget.size()
-    reserve = _orientation_reserve(source, ("workflows", "domains", "models"), ("map",),
+    reserve = _orientation_reserve(source, ("workflows", "domains", "lenses"), ("atlas",),
                                    remaining - remaining * 3 // 5)
-    budget.text(orient, "horizon", source["horizon"], ceiling - reserve)
-    map_reserve = _orientation_reserve(source, (), ("map",), 128)
-    for field in ("workflows", "domains", "models"):
+    budget.text(orient, "compass", source["compass"], ceiling - reserve)
+    atlas_reserve = _orientation_reserve(source, (), ("atlas",), 128)
+    for field in ("workflows", "domains", "lenses"):
         for row in source[field]:
-            if not budget.append(orient[field], row, ceiling - map_reserve):
+            if not budget.append(orient[field], row, ceiling - atlas_reserve):
                 break
         if source[field]:
             orient[field + "_omitted"] -= len(orient[field])
-    if source["map_included"]:
-        budget.text(orient, "map", source["map"], ceiling)
+    if source["atlas_included"]:
+        budget.text(orient, "atlas", source["atlas"], ceiling)
 
 
 def _compact_items(budget: Budget, rows: list[dict], *, debug: bool = False) -> list[dict]:
@@ -373,7 +375,7 @@ def build_context(server: EngramMCPServer, args: dict, *, request_id: Any) -> di
     errors = []
     orientation = None
     if want_orient:
-        orientation = server._orient(args, pending_recent=args.get("include_pending", True))
+        orientation = server._orient(args, fresh_recent=args.get("include_fresh", True))
         errors.extend(orientation["scan_errors"])
 
     hits = []
@@ -383,7 +385,7 @@ def build_context(server: EngramMCPServer, args: dict, *, request_id: Any) -> di
         errors.extend(recall["scan_errors"])
         if args.get("debug"):
             out["debug"] = {k: (recall[k][:240] if isinstance(recall[k], str) else recall[k])
-                            for k in ("embed_model", "embed_error", "total_docs", "pending_captures")}
+                            for k in ("embed_model", "embed_error", "total_memories", "fresh_traces")}
         for hit in recall["hits"]:
             row = {k: hit[k] for k in ("id", "source_type", "title", "summary", "domain", "kind",
                                        "updated", "review_by", "snippet")}

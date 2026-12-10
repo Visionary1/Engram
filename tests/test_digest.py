@@ -16,7 +16,7 @@ from engram.context import compact_json, tool_reply
 from engram.digest import build_digest
 from engram.mcp_server import EngramMCPServer
 from engram.types import EmbedConfig
-from engram.vault import init_vault, load_index_file, write_map
+from engram.vault import init_vault, load_index_file, write_atlas
 
 
 class OrientationTests(unittest.TestCase):
@@ -27,50 +27,50 @@ class OrientationTests(unittest.TestCase):
         init_vault(self.root, ["sample"], init_git=False)
         self.server = EngramMCPServer(self.root, embed_config=EmbedConfig(enabled=False))
 
-    def doc(self, directory, name, *, kind="entity", updated="2020-01-01", status="active", due=""):
+    def memory(self, directory, name, *, kind="entity", updated="2020-01-01", status="active", due=""):
         path = self.root / directory / (name + ".md")
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_text(f"---\nkind: {kind}\nupdated: {updated}\nstatus: {status}\n"
                         f"summary: Sample {name}\nreview_by: {due}\n---\nBody.\n", encoding="utf-8")
 
-    def test_index_recency_active_scope_and_workflow_cap_without_map_or_scan(self):
+    def test_index_recency_active_scope_and_workflow_cap_without_atlas_or_scan(self):
         for i in range(12):
-            self.doc("nodes/sample", f"book{i:02}", kind="workflow", updated=f"2020-01-{i+1:02}")
-        self.doc("nodes/sample", "afirst", kind="workflow", updated="2020-01-12", due="2000-01-01")
-        self.doc("nodes/sample", "old", kind="workflow", updated="2030-01-01", status="archived")
-        self.doc("archive", "moved", kind="workflow", updated="2030-01-01")
-        self.doc("models", "base", kind="model")
+            self.memory("memories/sample", f"book{i:02}", kind="workflow", updated=f"2020-01-{i+1:02}")
+        self.memory("memories/sample", "afirst", kind="workflow", updated="2020-01-12", due="2000-01-01")
+        self.memory("memories/sample", "old", kind="workflow", updated="2030-01-01", status="dormant")
+        self.memory("dormant", "moved", kind="workflow", updated="2030-01-01")
+        self.memory("lenses", "base", kind="lens")
         self.server.index.sync(embed_missing=False)
         with patch("engram.index.scan_index_files", side_effect=AssertionError("unexpected scan")), \
-                patch("engram.index.scan_docs_with_errors", side_effect=AssertionError("unexpected scan")):
+                patch("engram.index.scan_memories_with_errors", side_effect=AssertionError("unexpected scan")):
             result = self.server.orient({})
         expected = ["sample/afirst"] + [f"sample/book{i:02}" for i in range(11, 2, -1)]
         self.assertEqual([w["id"] for w in result["workflows"]], expected)
         self.assertEqual(result["workflows"][0]["summary"], "Sample afirst")
-        self.assertEqual(result["total_active_docs"], 14)
-        self.assertEqual(result["models"], [{"id": "models/base", "summary": "Sample base"}])
-        self.assertEqual(result["domains"], [{"domain": "sample", "active_docs": 13, "overdue_reviews": 1,
+        self.assertEqual(result["total_active_memories"], 14)
+        self.assertEqual(result["lenses"], [{"id": "lenses/base", "summary": "Sample base"}])
+        self.assertEqual(result["domains"], [{"domain": "sample", "active_memories": 13, "overdue_reviews": 1,
                                              "recent": expected[:4]}])
         self.assertEqual(self.server.call_tool("mem_context", {})["orient"]["workflows"], result["workflows"])
 
     def test_fallback_for_missing_and_unusable_indexes_and_wire_omissions(self):
         for i in range(12):
-            self.doc("nodes/sample", f"entry{i:02}", kind="workflow")
-        self.doc("nodes/sample", "ignored", status="archived")
-        write_map(self.root)
+            self.memory("memories/sample", f"entry{i:02}", kind="workflow")
+        self.memory("memories/sample", "ignored", status="dormant")
+        write_atlas(self.root)
         cold = self.server.orient({})
         self.assertEqual(cold["domains"][0]["recent"], [f"sample/entry{i:02}" for i in range(4)])
         self.assertEqual([r["id"] for r in cold["workflows"]], [f"sample/entry{i:02}" for i in range(10)])
-        self.assertEqual(cold["total_active_docs"], 12)
+        self.assertEqual(cold["total_active_memories"], 12)
         self.server.index.sync(embed_missing=False)
         with closing(sqlite3.connect(self.server.index.db_path)) as conn:
-            conn.execute("DROP TABLE docs")
+            conn.execute("DROP TABLE memories")
             conn.commit()
         self.assertEqual(self.server.orient({}), cold)
         with self.server.index.db_path.open("wb") as out:
             out.write(b"broken")
         self.assertEqual(self.server.orient({}), cold)
-        path = self.root / "MAP.md"
+        path = self.root / "ATLAS.md"
         path.write_text(path.read_text().replace("Sample entry", "Long text " * 65))
         response = self.server.call_tool("mem_context", {"max_bytes": 2000}, request_id=1)
         orient = response["orient"]
@@ -79,39 +79,39 @@ class OrientationTests(unittest.TestCase):
         self.assertEqual(len(orient["workflows"]) + orient["workflows_omitted"], 10)
         self.assertLessEqual(len(compact_json(tool_reply(1, response)).encode()) + 1, 2000)
 
-    def test_map_published_after_index_prefers_current_entries_and_preserves_known_recency(self):
-        self.doc("nodes/sample", "a", kind="workflow", updated="2020-01-01")
-        self.doc("nodes/sample", "b", kind="workflow", updated="2021-01-01")
-        self.doc("models", "base", kind="model")
+    def test_atlas_published_after_index_prefers_current_entries_and_preserves_known_recency(self):
+        self.memory("memories/sample", "a", kind="workflow", updated="2020-01-01")
+        self.memory("memories/sample", "b", kind="workflow", updated="2021-01-01")
+        self.memory("lenses", "base", kind="lens")
         self.server.index.sync(embed_missing=False)
-        write_map(self.root)
+        write_atlas(self.root)
         db_mtime = self.server.index.db_path.stat().st_mtime_ns
-        os.utime(self.root / "MAP.md", ns=(db_mtime + 1, db_mtime + 1))
+        os.utime(self.root / "ATLAS.md", ns=(db_mtime + 1, db_mtime + 1))
         self.assertEqual(self.server.orient({})["domains"][0]["recent"], ["sample/b", "sample/a"])
-        self.doc("nodes/sample", "c", kind="workflow")
-        self.doc("nodes/sample", "a", kind="workflow", status="archived")
-        write_map(self.root)
-        os.utime(self.root / "MAP.md", ns=(db_mtime + 2, db_mtime + 2))
+        self.memory("memories/sample", "c", kind="workflow")
+        self.memory("memories/sample", "a", kind="workflow", status="dormant")
+        write_atlas(self.root)
+        os.utime(self.root / "ATLAS.md", ns=(db_mtime + 2, db_mtime + 2))
         result = self.server.orient({})
-        self.assertEqual(result["domains"][0]["active_docs"], 2)
+        self.assertEqual(result["domains"][0]["active_memories"], 2)
         self.assertEqual([r["id"] for r in result["workflows"]], ["sample/b", "sample/c"])
 
     def test_changed_date_reorders_after_cache_write_and_reads_only_the_edited_document(self):
-        self.doc("nodes/sample", "first", kind="workflow", updated="2021-01-01")
-        self.doc("nodes/sample", "second", kind="workflow", updated="2020-01-01")
-        write_map(self.root)
+        self.memory("memories/sample", "first", kind="workflow", updated="2021-01-01")
+        self.memory("memories/sample", "second", kind="workflow", updated="2020-01-01")
+        write_atlas(self.root)
         self.server.index.sync(embed_missing=False)
-        original_map = (self.root / "MAP.md").read_bytes()
-        self.doc("nodes/sample", "second", kind="workflow", updated="2022-01-01")
-        write_map(self.root)
-        self.assertEqual(original_map, (self.root / "MAP.md").read_bytes())
+        original_atlas = (self.root / "ATLAS.md").read_bytes()
+        self.memory("memories/sample", "second", kind="workflow", updated="2022-01-01")
+        write_atlas(self.root)
+        self.assertEqual(original_atlas, (self.root / "ATLAS.md").read_bytes())
         self.server.index._persist_query_vector((b"example", "sample", 1), array.array("f", [1.0]))
         index_before = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in (self.root / ".index").iterdir()}
         with patch("engram.index.load_index_file", wraps=load_index_file) as load:
             result = self.server.orient({})
         self.assertEqual(index_before, {p.name: (p.stat().st_mtime_ns, p.read_bytes())
                                         for p in (self.root / ".index").iterdir()})
-        self.assertEqual([call.args[1] for call in load.call_args_list], ["nodes/sample/second.md"])
+        self.assertEqual([call.args[1] for call in load.call_args_list], ["memories/sample/second.md"])
         ids = ["sample/second", "sample/first"]
         self.assertEqual(result["domains"][0]["recent"], ids)
         self.assertEqual([row["id"] for row in result["workflows"]], ids)
@@ -120,11 +120,11 @@ class OrientationTests(unittest.TestCase):
             self.assertEqual(self.server.orient({})["domains"][0]["recent"], ids)
 
     def test_cli_modes_do_not_write_and_use_exact_stdout_budget(self):
-        cap = self.root / "captures/inbox/sample.json"
-        cap.write_text(json.dumps({"capture_id": "sample", "text": "A pending capture."}))
-        self.doc("nodes/sample", "work", kind="workflow")
-        write_map(self.root)
-        (self.root / "HORIZON.md").write_text("- 검토 [[sample/work]]\n", encoding="utf-8")
+        cap = self.root / "traces/fresh/sample.json"
+        cap.write_text(json.dumps({"trace_id": "sample", "text": "A fresh trace."}))
+        self.memory("memories/sample", "work", kind="workflow")
+        write_atlas(self.root)
+        (self.root / "COMPASS.md").write_text("- 검토 [[sample/work]]\n", encoding="utf-8")
 
         def tree():
             return {p.relative_to(self.root): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
@@ -144,7 +144,7 @@ class OrientationTests(unittest.TestCase):
                 reference = proc.stdout
                 self.assertLessEqual(len(proc.stdout), 230)
                 out = proc.stdout.decode("utf-8")
-                for token in ("오늘 요약", "Active docs: 1", "pending captures: 1", "[[sample/work]]",
+                for token in ("오늘 요약", "Active memories: 1", "fresh traces: 1", "[[sample/work]]",
                               "Workflows: sample/work", "sample: 1 active, recent: sample/work"):
                     self.assertIn(token, out)
                 self.assertEqual(tree(), before)
@@ -152,28 +152,28 @@ class OrientationTests(unittest.TestCase):
 
 class DigestTests(unittest.TestCase):
     def setUp(self):
-        self.source = {"total_active_docs": 2, "pending_count": 1, "models": [{"id": "models/m"}],
+        self.source = {"total_active_memories": 2, "fresh_count": 1, "lenses": [{"id": "lenses/m"}],
                        "workflows": [{"id": "area/w", "summary": "irrelevant"}],
-                       "domains": [{"domain": "area", "active_docs": 1, "recent": ["area/w"]}],
-                       "horizon": "- 검토 [[area/w]]\n"}
+                       "domains": [{"domain": "area", "active_memories": 1, "recent": ["area/w"]}],
+                       "compass": "- 검토 [[area/w]]\n"}
 
-    def test_safe_horizon_preserves_meaningful_text_and_intact_wikilinks(self):
+    def test_safe_compass_preserves_meaningful_text_and_intact_wikilinks(self):
         private = "/" + "Users/" + "example/Private Folder/Private File.md"
         forbidden = "".join(map(chr, (0x2013, 0x2014, 0x00B7, 0x318D, 0x30FB, 0x007E)))
-        self.source["horizon"] = (f"- Focus [[area/w]] {private} [[models/m]]\n"
+        self.source["compass"] = (f"- Focus [[area/w]] {private} [[lenses/m]]\n"
                                   f"- Read `{private}` before review\n"
                                   f"- Verify {forbidden} today\n"
                                   f"- [[{private}|Private alias]]\n"
                                   "<!--\n- Hidden note\n-->\n```\n- Hidden example\n```\n")
         out = build_digest(self.source, title="Report " + forbidden)
-        for token in ("Focus [[area/w]] [[models/m]]", "Read before review", "Verify", "today"):
+        for token in ("Focus [[area/w]] [[lenses/m]]", "Read before review", "Verify", "today"):
             self.assertIn(token, out)
         for token in ("Private", "example", "Hidden", *forbidden):
             self.assertNotIn(token, out)
         self.assertEqual(build_digest(self.source, title="Report " + forbidden), out)
 
-    def test_only_active_focus_in_structured_horizon_and_long_bullet_fits(self):
-        self.source["horizon"] = ("# Horizon\n- Introductory note\n## Identity\n- Identity note\n"
+    def test_only_active_focus_in_structured_compass_and_long_bullet_fits(self):
+        self.source["compass"] = ("# Compass\n- Introductory note\n## Identity\n- Identity note\n"
                                   "## Active Focus (max 7)\n- [x] Closed note\n- 검토 [[area/w]] " + "긴 문장 " * 500
                                   + "\n## Due & Resurfaced\n- Deadline note\n## Needs Confirmation\n- Question note")
         out = build_digest(self.source)
@@ -188,13 +188,13 @@ class DigestTests(unittest.TestCase):
         roots = ("/" + "Users/demo/", "/" + "home/demo/", chr(126) + "/")
         path = "Documents/Private Folder/checklist.md"
         alternative = "[[sample/week" + chr(0x2013) + "one]]"
-        self.source["horizon"] = ("## Identity\n1. Other note\n## Active Focus (max 7)\n"
+        self.source["compass"] = ("## Identity\n1. Other note\n## Active Focus (max 7)\n"
                                   f"1. **Review** [checklist]({roots[0]}{path}) before release\n"
                                   f"2) Open `{roots[1]}{path}` and [[area/w]]\n"
-                                  f"3. Inspect {roots[2]}{path} [[models/m]]\n"
+                                  f"3. Inspect {roots[2]}{path} [[lenses/m]]\n"
                                   f"4) Use {alternative} carefully\n5) [x] Finished note")
         out = build_digest(self.source)
-        for text in ("**Review** checklist before release", "Open and [[area/w]]", "Inspect [[models/m]]",
+        for text in ("**Review** checklist before release", "Open and [[area/w]]", "Inspect [[lenses/m]]",
                      "Use sample/week-one carefully"):
             self.assertIn(text, out)
         for text in ("Other note", "Finished note", "Private", "checklist.md", "[[sample/week-one]]", *roots):
@@ -202,7 +202,7 @@ class DigestTests(unittest.TestCase):
 
     def test_external_home_url_and_safe_target_survive_sanitizing(self):
         link = "[public checklist](https://docs.example/home/teams/checks)"
-        self.source["horizon"] = f"- Read {link} before approval and [[area/w|ops{chr(0x2013)}day]]."
+        self.source["compass"] = f"- Read {link} before approval and [[area/w|ops{chr(0x2013)}day]]."
         out = build_digest(self.source, title="제" * 2000)
         for text in (link + " before approval", "[[area/w|ops-day]]", "Workflows: area/w", "recent: area/w"):
             self.assertIn(text, out)
@@ -211,9 +211,9 @@ class DigestTests(unittest.TestCase):
     def test_title_cannot_displace_header_counts(self):
         for budget in (40, 89, 1200):
             out = build_digest(self.source, title="a" * (budget - 1), max_bytes=budget)
-            self.assertIn("Active docs: 2, pending captures: 1", out)
+            self.assertIn("Active memories: 2, fresh traces: 1", out)
             self.assertLessEqual(len(out.encode()), budget)
-        self.assertIn("pending captures: 1", build_digest(self.source, max_lines=1))
+        self.assertIn("fresh traces: 1", build_digest(self.source, max_lines=1))
 
     def test_utf8_and_lf_are_charged_at_every_small_budget(self):
         for lines in (0, 1, 2, 5, 20):

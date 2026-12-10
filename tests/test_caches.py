@@ -17,7 +17,7 @@ from engram import cli, index
 from engram.embeddings import GeminiEmbedder
 from engram.index import EngramIndex
 from engram.types import EmbedConfig
-from engram.vault import init_vault, write_capture
+from engram.vault import init_vault, write_trace
 
 
 class CacheTests(unittest.TestCase):
@@ -28,8 +28,8 @@ class CacheTests(unittest.TestCase):
         init_vault(self.vault, ["life"], init_git=False)
         self.config = EmbedConfig(model="local-fake", dim=2)
         self.idx = EngramIndex(self.vault, self.config)
-        self.doc = self.vault / "nodes/life/item.md"
-        self.doc.write_text("---\ntitle: Item\n---\n- green prism\n")
+        self.memory = self.vault / "memories/life/item.md"
+        self.memory.write_text("---\ntitle: Item\n---\n- green prism\n")
         self.idx.sync(embed_missing=False)
         self.vector = array.array("f", [1, 0])
 
@@ -38,7 +38,7 @@ class CacheTests(unittest.TestCase):
                 for p in self.idx.db_path.parent.iterdir() if p.is_file()}
 
     def test_default_sync_leaves_embedding_backlog_for_cli_reindex(self):
-        self.doc.write_text("---\ntitle: Updated\n---\nNew marker")
+        self.memory.write_text("---\ntitle: Updated\n---\nNew marker")
         with patch.object(GeminiEmbedder, "embed_batch", return_value=[self.vector]) as fetch:
             self.assertEqual(self.idx.sync()["embedded_now"], 0)
             self.assertEqual(self.idx.sync()["embedded_now"], 0)
@@ -104,7 +104,7 @@ class CacheTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.idx.db_path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM query_embedding_cache").fetchone()[0], 256)
 
-    def test_decoded_map_reuses_and_invalidates_on_external_write_and_replacement(self):
+    def test_decoded_atlas_reuses_and_invalidates_on_external_write_and_replacement(self):
         db_path = self.idx.db_path
         ro = EngramIndex(self.vault, self.config, read_only=True)
         with contextlib.closing(sqlite3.connect(db_path)) as db, db:
@@ -124,31 +124,31 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(decode.call_count, 3)
 
     def test_dedup_changed_deleted_and_symlinked_inputs(self):
-        cap = write_capture(self.vault, mode="rw", text="pending marker")
+        cap = write_trace(self.vault, mode="rw", text="pending marker")
         with patch.object(index, "load_index_file", wraps=index.load_index_file) as load:
-            self.assertEqual(self.idx.check_capture_duplicate("green prism")["matched_source"], "node")
+            self.assertEqual(self.idx.check_capture_duplicate("green prism")["matched_source"], "memory")
             cold_calls = load.call_count
             self.assertGreaterEqual(cold_calls, 2)
-            self.assertEqual(self.idx.check_capture_duplicate("pending marker")["matched_id"], cap.capture_id)
+            self.assertEqual(self.idx.check_capture_duplicate("pending marker")["matched_id"], cap.trace_id)
             self.assertEqual(load.call_count, cold_calls)
-            original = self.doc.stat()
-            self.doc.write_text(self.doc.read_text().replace("green", "black"))
-            os.utime(self.doc, ns=(original.st_atime_ns, original.st_mtime_ns))
+            original = self.memory.stat()
+            self.memory.write_text(self.memory.read_text().replace("green", "black"))
+            os.utime(self.memory, ns=(original.st_atime_ns, original.st_mtime_ns))
             self.assertIsNone(self.idx.check_capture_duplicate("green prism"))
             self.assertEqual(self.idx.check_capture_duplicate("black prism")["matched_id"], "life/item")
             self.assertEqual(load.call_count, cold_calls + 1)
             (self.vault / cap.rel_path).unlink()
             self.assertIsNone(self.idx.check_capture_duplicate("pending marker"))
             moved = self.vault.parent / "outside.md"
-            self.doc.rename(moved)
-            self.doc.symlink_to(moved)
+            self.memory.rename(moved)
+            self.memory.symlink_to(moved)
             self.assertIsNone(self.idx.check_capture_duplicate("black prism"))
             self.assertEqual(load.call_count, cold_calls + 1)
 
-    def test_related_candidates_follow_unsynced_doc_edit_and_delete_locally(self):
-        self.doc.write_text("---\ntitle: Item\n---\n- purple crystal\n")
+    def test_related_candidates_follow_unsynced_memory_edit_and_delete_locally(self):
+        self.memory.write_text("---\ntitle: Item\n---\n- purple crystal\n")
         with patch.object(GeminiEmbedder, "embed", side_effect=AssertionError("network")):
-            self.assertEqual(self.idx.find_related_docs("purple crystal")[0]["id"], "life/item")
-            self.assertEqual(self.idx.find_related_docs("green prism"), [])
-            self.doc.unlink()
-            self.assertEqual(self.idx.find_related_docs("purple crystal"), [])
+            self.assertEqual(self.idx.find_related_memories("purple crystal")[0]["id"], "life/item")
+            self.assertEqual(self.idx.find_related_memories("green prism"), [])
+            self.memory.unlink()
+            self.assertEqual(self.idx.find_related_memories("purple crystal"), [])

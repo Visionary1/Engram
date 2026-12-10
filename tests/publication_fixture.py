@@ -9,13 +9,13 @@ import tempfile
 
 from engram.vault import (
     MIGRATION_MARKER, MigrationRecoveryRequired, VaultBoundaryError, init_vault,
-    open_vault_dir, vault_generation_lock, write_map,
+    open_vault_dir, vault_generation_lock, write_atlas,
 )
 from engram.lint import lint_vault
 
 
 MANAGED_TARGETS = (
-    "nodes", "models", "archive", "captures/processed/imported-sessions", "HORIZON.md", "MAP.md",
+    "memories", "lenses", "dormant", "traces/settled/imported-sessions", "COMPASS.md", "ATLAS.md",
 )
 
 
@@ -71,7 +71,7 @@ def _apply_stage(stage: Path, dst: Path, *, init_git: bool, allow_overwrite: boo
             marked = True
             os.fsync(root_fd)
             # Keep parent descriptors for both publication and rollback.
-            for rel in map(Path, ("captures", "captures/processed")):
+            for rel in map(Path, ("traces", "traces/settled")):
                 parent_fd = parents[rel.parent]
                 try:
                     os.mkdir(rel.name, dir_fd=parent_fd)
@@ -80,8 +80,8 @@ def _apply_stage(stage: Path, dst: Path, *, init_git: bool, allow_overwrite: boo
                     pass
                 parents[rel] = stack.enter_context(open_vault_dir(dst, dst / rel))
 
-            # Preserve independent data such as incoming captures, the index and Git history.
-            extras = [".index", ".gitignore", "captures/inbox"]
+            # Preserve independent data such as incoming traces, the index and Git history.
+            extras = [".index", ".gitignore", "traces/fresh"]
             if init_git:
                 extras.append(".git")
             additions = []
@@ -94,7 +94,7 @@ def _apply_stage(stage: Path, dst: Path, *, init_git: bool, allow_overwrite: boo
                     raise VaultBoundaryError(f"Migration target is a symlink: {target}")
                 elif rel.name == ".gitignore" and not stat.S_ISREG(mode):
                     raise OSError(f"Expected regular file: {target}")
-                elif rel.name in (".index", "inbox") and not stat.S_ISDIR(mode):
+                elif rel.name in (".index", "fresh") and not stat.S_ISDIR(mode):
                     raise NotADirectoryError(target)
 
             for target in (*MANAGED_TARGETS, *additions):
@@ -156,8 +156,8 @@ def _apply_stage(stage: Path, dst: Path, *, init_git: bool, allow_overwrite: boo
     return {}
 
 
-def _write_horizon(stage):
-    (stage / "HORIZON.md").write_text("# Horizon\n")
+def _write_compass(stage):
+    (stage / "COMPASS.md").write_text("# Compass\n")
 
 
 def migrate(source, destination, *, init_git=False, allow_overwrite=False):
@@ -183,13 +183,13 @@ def migrate(source, destination, *, init_git=False, allow_overwrite=False):
         for path in files["entities"]:
             content = path.read_text()
             header = "---\ntitle: Sample\nsummary: Example document\nkind: entity\nupdated: 2026-01-01\n---\n"
-            (stage / "nodes/core" / path.name).write_text(header + content)
+            (stage / "memories/core" / path.name).write_text(header + content)
         for path in files.get("sessions", ()):
-            target = stage / "captures/processed/imported-sessions"
+            target = stage / "traces/settled/imported-sessions"
             target.mkdir(exist_ok=True)
             shutil.copyfile(path, target / path.name)
-        _write_horizon(stage)
-        write_map(stage)
+        _write_compass(stage)
+        write_atlas(stage)
         if any(issue.severity == "error" for issue in lint_vault(stage)):
             raise ValueError("Invalid fixture vault")
         destination.mkdir(exist_ok=True)

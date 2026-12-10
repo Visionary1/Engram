@@ -4,13 +4,13 @@ from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
 Mode = Literal["ro", "capture", "rw"]
-NodeKind = Literal["entity", "preference", "decision", "thread", "reference", "model", "workflow"]
+MemoryKind = Literal["entity", "preference", "decision", "thread", "reference", "lens", "workflow"]
 CaptureKind = Literal["fact", "decision", "preference", "thought", "thread", "workflow"]
 Stakes = Literal["normal", "high"]
 OriginTier = Literal["direct", "radar"]
 
 VALID_MODES: frozenset[str] = frozenset({"ro", "capture", "rw"})
-VALID_NODE_KINDS: frozenset[str] = frozenset(
+VALID_MEMORY_KINDS: frozenset[str] = frozenset(
     {"entity", "preference", "decision", "thread", "reference", "workflow"}
 )
 VALID_CAPTURE_KINDS: frozenset[str] = frozenset(
@@ -77,14 +77,14 @@ class EmbedConfig:
 class DocRecord:
     id: str
     rel_path: str
-    scope: Literal["node", "model", "archive"]
+    scope: Literal["memory", "lens", "dormant"]
     domain: str
     kind: str
     title: str
     summary: str
     updated: str
     review_by: str | None
-    status: Literal["active", "archived"]
+    status: Literal["active", "dormant"]
     superseded_by: str | None
     source_ref: str | None
     active_body: str
@@ -98,8 +98,8 @@ class DocRecord:
 
 
 @dataclass(frozen=True)
-class CaptureRecord:
-    capture_id: str
+class TraceRecord:
+    trace_id: str
     rel_path: str
     created_at: str
     actor: str
@@ -118,7 +118,7 @@ class CaptureRecord:
 @dataclass(frozen=True)
 class RecallHit:
     id: str
-    source_type: Literal["doc", "capture"]
+    source_type: Literal["memory", "trace"]
     title: str
     summary: str
     domain: str
@@ -135,8 +135,8 @@ class RecallHit:
 
 
 class SyncResult(TypedDict):
-    docs: int
-    pending_captures: int
+    total_memories: int
+    fresh_traces: int
     embedded_now: int
     embed_model: str | None
     embed_error: str | None
@@ -149,8 +149,8 @@ class RecallResult:
     search_mode: Literal["hybrid", "lexical", "lexical_fallback"]
     embed_model: str | None
     embed_error: str | None
-    total_docs: int
-    pending_captures: int
+    total_memories: int
+    fresh_traces: int
     hits: tuple[RecallHit, ...]
     scan_errors: tuple[ScanError, ...] = ()
     inline_bodies: tuple[str, ...] = ()

@@ -4,6 +4,8 @@ import datetime as dt
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,8 +35,8 @@ class BackupTests(unittest.TestCase):
         backup._git(base, "clone", "-q", str(Path(backup.__file__).resolve().parents[1]), str(trusted))
         backup._git(base, "clone", "-q", str(trusted), str(self.repos["engram-engine"]))
         self.enterContext(patch.dict(backup.DEFAULT_REPOS, {"engram-engine": trusted}))
-        self.inbox = self.repos["work"] / "captures/inbox/pending.json"
-        self.inbox.write_text('{"text":"consolidation fixture"}')
+        self.fresh = self.repos["work"] / "traces/fresh/pending.json"
+        self.fresh.write_text('{"text":"consolidation fixture"}')
 
     def publish(self):
         return backup.create_backup(self.root, self.repos)
@@ -73,24 +75,79 @@ class BackupTests(unittest.TestCase):
         self.assertIn(recovered["previous"], {first, repaired["generation"]})
         self.assertIsNone(backup.backup_health(self.root, dt.datetime.now(dt.timezone.utc))["backup_error"])
 
-    def test_first_upgrade_preserves_verified_legacy_and_refreshes_verification_time(self):
-        self.root.mkdir()
-        legacy = self.root / "latest"
-        legacy.mkdir()
-        manifest = backup._build(legacy, self.repos)
-        manifest["schema_version"] = 1
-        (legacy / "manifest.json").write_text(json.dumps(manifest))
-        saved = {p.name: p.read_bytes() for p in legacy.iterdir()}
-        result = self.publish()
-        self.assertEqual(result["previous"], "legacy-latest")
-        self.assertEqual(saved, {p.name: p.read_bytes() for p in legacy.iterdir()})
-        self.assertTrue(backup.verify_restore(legacy, follow_current=False)["restore_verified"])
-        pointer = self.root / backup.CURRENT
-        p = json.loads(pointer.read_text())
-        p["last_restore_verified_at_utc"] = "2001-01-01T00:00:00+00:00"
-        pointer.write_text(json.dumps(p))
+    def historical_snapshot(self):
+        # This test needs Git history just like a real restore across a format upgrade.
+        # A shallow source snapshot can still run all current-format backup tests.
+        previous = self.repos["engram-engine"]
+        try:
+            backup._git(previous, "cat-file", "-e", backup.PREVIOUS_READER_REVISION + "^{commit}")
+        except subprocess.CalledProcessError:
+            self.skipTest("Historical fixture requires the distribution's full Git history")
+        parent = Path(self.tmp.name).resolve() / "history"
+        parent.mkdir()
+        engine = parent / "engine"
+        backup._git(parent, "clone", "-q", str(previous), str(engine))
+        backup._git(engine, "checkout", "-q", "--detach", backup.PREVIOUS_READER_REVISION)
+        script = """from pathlib import Path
+import json, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from engram import backup
+from engram.vault import init_vault
+root, engine = Path(sys.argv[2]), Path(sys.argv[1])
+repos = {"engram-engine": engine}
+for name in backup.VAULT_NAMES:
+    vault = engine.parent / name
+    init_vault(vault, ["example"], init_git=False)
+    backup._git(vault, "init", "-q")
+    backup._git(vault, "add", ".")
+    backup._git(vault, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Initial vault")
+    subprocess.run([sys.executable, "-B", "-m", "engram", "--vault", str(vault), "--no-embed",
+                    "capture", "Historical backup observation"], cwd=engine, check=True, stdout=subprocess.DEVNULL)
+    repos[name] = vault
+print(json.dumps(backup.create_backup(root, repos)))
+"""
+        return json.loads(subprocess.check_output([sys.executable, "-I", "-S", "-B", "-c", script, str(engine),
+                                                   str(self.root)], cwd=parent))["generation"]
+
+    def test_previous_manifest_restores_across_upgrade_and_retention(self):
+        generation = self.historical_snapshot()
+        generations = self.root / "generations"
+        # Put the only verified prior generation beyond the pruning cutoff.
+        old = "2000-01-01-" + "a" * 32
+        (generations / generation).rename(generations / old)
+        path = self.root / backup.CURRENT
+        pointer = json.loads(path.read_text())
+        pointer["current"] = old
+        path.write_text(json.dumps(pointer))
+        now = dt.datetime.now(dt.timezone.utc)
+        self.assertIsNone(backup.backup_health(self.root, now)["backup_error"])
         self.assertTrue(backup.verify_latest(self.root)["restore_verified"])
-        self.assertIsNone(backup.backup_health(self.root, dt.datetime.now(dt.timezone.utc))["backup_error"])
+        before = {p.name: p.read_bytes() for p in (generations / old).iterdir()}
+        current = self.publish()
+        self.assertEqual(current["previous"], old)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in (generations / old).iterdir()})
+        self.assertEqual(json.loads((generations / current["generation"] / "manifest.json").read_text())["schema_version"], 3)
+        self.assertTrue(backup.verify_latest(self.root)["restore_verified"])
+        self.assertTrue(backup.verify_restore(generations / old)["restore_verified"])
+
+    def test_frozen_directory_and_unavailable_history(self):
+        generation = self.historical_snapshot()
+        current = self.root / backup.CURRENT
+        old = self.root / "latest"
+        (self.root / "generations" / generation).rename(old)
+        current.unlink()
+        path = old / "manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest["schema_version"] = 1
+        path.write_text(json.dumps(manifest))
+        self.assertTrue(backup.verify_restore(old)["restore_verified"])
+        with patch.object(backup, "PREVIOUS_READER_SHA256", "0" * 64):
+            with self.assertRaises(backup.PreviousReaderUnavailable):
+                self.publish()
+        self.assertTrue(path.is_file())
+        self.assertFalse(current.exists())
+        self.assertEqual(self.publish()["previous"], "legacy-latest")
+        self.assertTrue(backup.verify_restore(old, follow_current=False)["restore_verified"])
 
     def test_consolidation_during_bundle_retries_and_dirty_state_blocks(self):
         snapshot = backup._snapshot
@@ -99,18 +156,18 @@ class BackupTests(unittest.TestCase):
             nonlocal calls
             calls += 1
             if calls == 2:
-                p = repos["work"] / "HORIZON.md"
-                p.write_text(p.read_text() + "\n" + json.loads(self.inbox.read_text())["text"] + "\n")
-                self.inbox.unlink()
-                backup._git(repos["work"], "commit", "-qam", "Consolidate pending capture")
+                p = repos["work"] / "COMPASS.md"
+                p.write_text(p.read_text() + "\n" + json.loads(self.fresh.read_text())["text"] + "\n")
+                self.fresh.unlink()
+                backup._git(repos["work"], "commit", "-qam", "Consolidate fresh trace")
             return snapshot(repos)
         with patch.object(backup, "_snapshot", race):
             result = self.publish()
         self.assertGreaterEqual(calls, 4)
         self.assertEqual(result["restore"]["repos"]["work"], backup._git(self.repos["work"], "rev-parse", "HEAD"))
-        self.assertEqual(result["restore"]["inbox_files_verified"], 0)
+        self.assertEqual(result["restore"]["fresh_traces_files_verified"], 0)
         pointer = (self.root / backup.CURRENT).read_bytes()
-        (self.repos["work"] / "HORIZON.md").write_text("Uncommitted changes")
+        (self.repos["work"] / "COMPASS.md").write_text("Uncommitted changes")
         with self.assertRaisesRegex(RuntimeError, "Uncommitted"):
             self.publish()
         self.assertEqual((self.root / backup.CURRENT).read_bytes(), pointer)
@@ -128,14 +185,14 @@ class BackupTests(unittest.TestCase):
                 elif field == "bundle":
                     m["repos"]["work"]["bundle_file"] = "/invalid.bundle"
                 elif field == "tar":
-                    m["inbox_tar"] = "../wrong.tar"
+                    m["fresh_traces_tar"] = "../wrong.tar"
                 else:
-                    m["inbox_files"][0]["rel_path"] = "work/captures/inbox/../file.json"
+                    m["fresh_traces_files"][0]["rel_path"] = "work/traces/fresh/../file.json"
                 path.write_text(json.dumps(m))
                 with self.assertRaises(ValueError):
                     backup.verify_restore(gen)
         path.write_text(json.dumps(original))
-        for location in (self.repos["work"] / "captures/inbox/linked.json",
+        for location in (self.repos["work"] / "traces/fresh/linked.json",
                          self.root / "generations/2000-01-01-00000000000000000000000000000000",
                          self.root / "daily"):
             location.symlink_to(self.tmp.name)
@@ -165,21 +222,21 @@ class BackupTests(unittest.TestCase):
         original = manifest.read_bytes()
         bundle = gen_dir / "work.bundle"
         original_bundle = bundle.read_bytes()
-        inbox_tar = gen_dir / backup.TAR
-        original_tar = inbox_tar.read_bytes()
+        fresh_traces_tar = gen_dir / backup.TAR
+        original_tar = fresh_traces_tar.read_bytes()
         healthy = read_gate()
         self.assertIsNone(healthy["backup_error"])
         if not healthy["weekly_sweep"]:
             self.assertFalse(healthy["wakeAgent"])
         for fault in ("restore_missing", "restore_stale", "backup_stale", "manifest_broken", "manifest_missing",
-                      "bundle_missing", "bundle_corrupt", "bundle_symlink", "inbox_tar_missing", "inbox_tar_corrupt"):
+                      "bundle_missing", "bundle_corrupt", "bundle_symlink", "fresh_traces_tar_missing", "fresh_traces_tar_corrupt"):
             with self.subTest(fault=fault):
                 p = valid.copy()
                 manifest.write_bytes(original)
                 if bundle.is_symlink() or bundle.exists():
                     bundle.unlink()
                 bundle.write_bytes(original_bundle)
-                inbox_tar.write_bytes(original_tar)
+                fresh_traces_tar.write_bytes(original_tar)
                 old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=4)).isoformat()
                 if fault == "restore_missing":
                     del p["last_restore_verified_at_utc"]
@@ -203,10 +260,10 @@ class BackupTests(unittest.TestCase):
                     copy_target.write_bytes(original_bundle)
                     bundle.unlink()
                     bundle.symlink_to(copy_target)
-                elif fault == "inbox_tar_missing":
-                    inbox_tar.unlink()
+                elif fault == "fresh_traces_tar_missing":
+                    fresh_traces_tar.unlink()
                 else:
-                    inbox_tar.write_bytes(b"corrupted")
+                    fresh_traces_tar.write_bytes(b"corrupted")
                 pointer.write_text(json.dumps(p))
                 out = read_gate()
                 self.assertTrue(out["backup_error"])

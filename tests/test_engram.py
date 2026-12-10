@@ -19,10 +19,10 @@ from engram.index import EngramIndex
 from engram.lint import lint_vault
 from engram.mcp_server import EngramMCPServer
 from engram.types import EmbedConfig
-from engram.vault import init_vault, write_capture, write_map
+from engram.vault import init_vault, write_trace, write_atlas
 
 
-def _write_doc(vault: Path, rel: str, content: str) -> Path:
+def _write_memory(vault: Path, rel: str, content: str) -> Path:
     path = vault / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content.lstrip("\n"), encoding="utf-8")
@@ -35,13 +35,13 @@ class EngramBehavioralTests(unittest.TestCase):
         self.vault = Path(self.tmp.name) / "vault"
         init_vault(self.vault, ["life", "thinking", "projects", "planning"], init_git=False)
 
-        _write_doc(
+        _write_memory(
             self.vault,
-            "models/decision-framework.md",
+            "lenses/decision-framework.md",
             """
 ---
 title: 변경 검토와 설계 기준
-kind: model
+kind: lens
 summary: 변경 요청을 평가하는 설계 기준
 updated: 2026-12-10
 ---
@@ -50,9 +50,9 @@ updated: 2026-12-10
 - 설계 기준을 적용해 문서마다 같은 순서로 변경을 검토한다.
 """,
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/projects/api-redesign.md",
+            "memories/projects/api-redesign.md",
             """
 ---
 title: Atlas API 설계안
@@ -65,22 +65,22 @@ review_by: 2027-03-10
 ## Current
 - 예제의 평균 통과율 74.2% 변환기 규율이 핵심 규칙임.
 - 예제 요청의 허용 크기는 8-16바이트다.
-- 연결: [[models/decision-framework]]
+- 연결: [[lenses/decision-framework]]
 
 ## History
 - (superseded 2026-12-06) 구버전폐기키워드999 시범 기능에서 정식 지원으로 변경.
 """,
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "archive/2026/old-project.md",
+            "dormant/2026/old-project.md",
             """
 ---
 title: 종료된 옛 프로젝트
 kind: thread
 summary: 이미 완료되어 아카이브된 옛 작업
 updated: 2026-06-01
-status: archived
+status: dormant
 superseded_by: projects/api-redesign
 ---
 
@@ -88,7 +88,7 @@ superseded_by: projects/api-redesign
 - 만료된옛프로젝트알파 세부 기록.
 """,
         )
-        write_map(self.vault)
+        write_atlas(self.vault)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -125,7 +125,7 @@ superseded_by: projects/api-redesign
 
         live = rw.recall({"query": "회의실 예약"})
         self.assertEqual(live["search_mode"], "lexical")
-        self.assertTrue(any(h["source_type"] == "capture" and h["status"] == "pending" for h in live["hits"]))
+        self.assertTrue(any(h["source_type"] == "trace" and h["status"] == "fresh" for h in live["hits"]))
 
         default_hist = rw.recall({"query": "구버전폐기키워드999"})
         self.assertEqual(default_hist["hits"], [])
@@ -135,22 +135,22 @@ superseded_by: projects/api-redesign
         default_arch = rw.recall({"query": "만료된옛프로젝트알파"})
         self.assertEqual(default_arch["hits"], [])
         with_arch = rw.recall({"query": "만료된옛프로젝트알파", "include_history": True})
-        self.assertTrue(any(h["id"] == "archive/2026/old-project" for h in with_arch["hits"]))
+        self.assertTrue(any(h["id"] == "dormant/2026/old-project" for h in with_arch["hits"]))
 
-        doc_no_hist = rw.read({"id": "projects/api-redesign", "include_history": False})
-        self.assertNotIn("구버전폐기키워드999", doc_no_hist["body"])
-        self.assertTrue(doc_no_hist["has_history"])
-        doc_with_hist = rw.read({"id": "projects/api-redesign", "include_history": True})
-        self.assertIn("구버전폐기키워드999", doc_with_hist["body"])
+        memory_no_hist = rw.read({"id": "projects/api-redesign", "include_history": False})
+        self.assertNotIn("구버전폐기키워드999", memory_no_hist["body"])
+        self.assertTrue(memory_no_hist["has_history"])
+        memory_with_hist = rw.read({"id": "projects/api-redesign", "include_history": True})
+        self.assertIn("구버전폐기키워드999", memory_with_hist["body"])
 
     def test_wikilink_graph_expansion_and_special_char_queries(self) -> None:
         rw = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False))
         res = rw.recall({"query": "통과율 74.2% (API: \"변환기\" - 정상화)", "hops": 1})
         hit_ids = [h["id"] for h in res["hits"]]
         self.assertIn("projects/api-redesign", hit_ids)
-        self.assertIn("models/decision-framework", hit_ids)
-        model_hit = next(h for h in res["hits"] if h["id"] == "models/decision-framework")
-        self.assertTrue(model_hit["via_graph"])
+        self.assertIn("lenses/decision-framework", hit_ids)
+        lens_hit = next(h for h in res["hits"] if h["id"] == "lenses/decision-framework")
+        self.assertTrue(lens_hit["via_graph"])
 
     def test_semantic_hybrid_caching_and_honest_fallback(self) -> None:
         calls: list[str] = []
@@ -206,14 +206,14 @@ superseded_by: projects/api-redesign
         self.assertEqual([i for i in clean if i.severity == "error"], [])
 
         # Introduce violations
-        (self.vault / "HORIZON.md").write_text(
-            "[[missing-horizon-link]]\n" + "\n".join(f"line {i}" for i in range(65)) + "\n",
+        (self.vault / "COMPASS.md").write_text(
+            "[[missing-compass-link]]\n" + "\n".join(f"line {i}" for i in range(65)) + "\n",
             encoding="utf-8",
         )
         (self.vault / "stray.txt").write_text("oops", encoding="utf-8")
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/projects/deep/bad.md",
+            "memories/projects/deep/bad.md",
             """
 ---
 title: Bad depth & missing review_by & broken link
@@ -227,10 +227,10 @@ updated: 2026-12-10
         issues = lint_vault(self.vault, today="2026-12-10")
         codes = {i.code for i in issues}
         self.assertTrue(
-            {"HORIZON_TOO_LONG", "STRAY_ROOT_FILE", "INVALID_DEPTH", "MISSING_REVIEW_BY", "BROKEN_WIKILINK", "MAP_DRIFT"}.issubset(codes)
+            {"COMPASS_TOO_LONG", "STRAY_ROOT_FILE", "INVALID_DEPTH", "MISSING_REVIEW_BY", "BROKEN_LINK", "ATLAS_DRIFT"}.issubset(codes)
         )
         self.assertTrue(
-            any(i.code == "BROKEN_WIKILINK" and i.path == "HORIZON.md" for i in issues)
+            any(i.code == "BROKEN_LINK" and i.path == "COMPASS.md" for i in issues)
         )
 
     def test_disposable_index_rebuild_idempotency(self) -> None:
@@ -242,7 +242,7 @@ updated: 2026-12-10
         self.assertEqual([h.id for h in r1.hits], [h.id for h in r2.hits])
 
     def test_stdio_mcp_subprocess_roundtrip(self) -> None:
-        invalid_capture = self.vault / "captures/inbox/incomplete.json"
+        invalid_capture = self.vault / "traces/fresh/incomplete.json"
         invalid_capture.write_text("{", encoding="utf-8")
         with subprocess.Popen(
             [
@@ -296,21 +296,21 @@ updated: 2026-12-10
         self.assertTrue(capture_payload["index_error"])
         for payload in (orient_payload, capture_payload, recall_payload):
             self.assertEqual([(e["code"], e["path"]) for e in payload["scan_errors"]],
-                             [("BAD_CAPTURE", "captures/inbox/incomplete.json")])
-        self.assertTrue(any(h["source_type"] == "capture" for h in recall_payload["hits"]))
+                             [("BAD_TRACE", "traces/fresh/incomplete.json")])
+        self.assertTrue(any(h["source_type"] == "trace" for h in recall_payload["hits"]))
 
     def test_mem_read_distinguishes_incomplete_scan_from_absent_item(self) -> None:
         server = EngramMCPServer(self.vault, mode="ro", embed_config=EmbedConfig(enabled=False))
         args = {"id": "projects/api-redesign"}
-        path = self.vault / "nodes/projects/api-redesign.md"
+        path = self.vault / "memories/projects/api-redesign.md"
         path.write_bytes(b"\xff")
-        with self.assertRaisesRegex(OSError, "BAD_DOC") as failure:
+        with self.assertRaisesRegex(OSError, "BAD_MEMORY") as failure:
             server.read(args)
         self.assertNotIsInstance(failure.exception, FileNotFoundError)
-        found = server.read({"id": "models/decision-framework"})
-        self.assertEqual(found["source_type"], "doc")
+        found = server.read({"id": "lenses/decision-framework"})
+        self.assertEqual(found["source_type"], "memory")
         self.assertEqual([(e["code"], e["path"]) for e in found["scan_errors"]],
-                         [("BAD_DOC", "nodes/projects/api-redesign.md")])
+                         [("BAD_MEMORY", "memories/projects/api-redesign.md")])
         path.unlink()
         with self.assertRaises(FileNotFoundError):
             server.read(args)
@@ -325,16 +325,16 @@ updated: 2026-12-10
         self.assertTrue(by_kind["hits"])
         self.assertTrue(all(h["kind"] == "decision" for h in by_kind["hits"]))
 
-    def test_malformed_captures_do_not_crash_scan_or_lint(self) -> None:
-        inbox = self.vault / "captures" / "inbox"
-        (inbox / "bad_list.json").write_text("[]", encoding="utf-8")
-        (inbox / "bad_entities.json").write_text('{"text":"ok","entities":123}', encoding="utf-8")
-        (inbox / "bad_utf8.json").write_bytes(b"\xff\xfe\x00")
-        (inbox / "bad_kind_list.json").write_text('{"text":"ok","kind":[]}', encoding="utf-8")
+    def test_malformed_traces_do_not_crash_scan_or_lint(self) -> None:
+        fresh = self.vault / "traces" / "fresh"
+        (fresh / "bad_list.json").write_text("[]", encoding="utf-8")
+        (fresh / "bad_entities.json").write_text('{"text":"ok","entities":123}', encoding="utf-8")
+        (fresh / "bad_utf8.json").write_bytes(b"\xff\xfe\x00")
+        (fresh / "bad_kind_list.json").write_text('{"text":"ok","kind":[]}', encoding="utf-8")
         idx = EngramIndex(self.vault, EmbedConfig(enabled=False))
         idx.sync()
         issues = lint_vault(self.vault, today="2026-12-10")
-        bad_caps = [i for i in issues if i.code == "BAD_CAPTURE"]
+        bad_caps = [i for i in issues if i.code == "BAD_TRACE"]
         self.assertEqual(len(bad_caps), 3)
 
     def test_missing_vault_raises_and_ro_never_creates_dirs(self) -> None:
@@ -349,7 +349,7 @@ updated: 2026-12-10
     def test_symlink_escape_is_ignored_by_scan_and_flagged_by_lint(self) -> None:
         outside = Path(self.tmp.name) / "secret_outside.md"
         outside.write_text("---\ntitle: Secret\nkind: entity\nsummary: s\nupdated: 2026-12-10\n---\nTOPSECRETTOKEN\n", encoding="utf-8")
-        link_path = self.vault / "nodes" / "life" / "escaped.md"
+        link_path = self.vault / "memories" / "life" / "escaped.md"
         link_path.symlink_to(outside)
         rw = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False))
         res = rw.recall({"query": "TOPSECRETTOKEN"})
@@ -411,14 +411,14 @@ updated: 2026-12-10
         self.assertNotIn("SECRET_TEST_KEY_999", ctx.exception.reason)
         self.assertIn("[REDACTED]", ctx.exception.reason)
 
-    def test_stale_node_model_review_and_source_ref_lint_rules(self) -> None:
+    def test_stale_memory_lens_review_and_source_ref_lint_rules(self) -> None:
         existing_file = Path(self.tmp.name) / "existing_memo.md"
         existing_file.write_text("# memo\n", encoding="utf-8")
         missing_file = Path(self.tmp.name) / "deleted_memo.md"
 
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/old-pref.md",
+            "memories/life/old-pref.md",
             f"""
 ---
 title: 오래된 선호
@@ -430,9 +430,9 @@ source_ref: {existing_file}
 - 검증 필요
 """,
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/extended-pref.md",
+            "memories/life/extended-pref.md",
             """
 ---
 title: 연장된 선호
@@ -441,12 +441,12 @@ summary: review_by가 미래로 연장된 선호
 updated: 2026-06-01
 review_by: 2027-02-01
 ---
-- 미래 만기라 STALE_NODE 제외
+- 미래 만기라 STALE_MEMORY 제외
 """,
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/projects/broken-ref.md",
+            "memories/projects/broken-ref.md",
             f"""
 ---
 title: 깨진 소스 참조
@@ -458,9 +458,9 @@ source_ref: {missing_file}
 - 포인터 검증
 """,
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/projects/text-ref.md",
+            "memories/projects/text-ref.md",
             """
 ---
 title: 비경로 소스 참조
@@ -472,39 +472,39 @@ source_ref: Chat #example 2026-12-09
 - 정상
 """,
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "models/old-model.md",
+            "lenses/old-lens.md",
             """
 ---
 title: 오래된 멘탈 모델
-kind: model
+kind: lens
 summary: 181일 지난 모델
 updated: 2026-06-12
 ---
 - 반증 검토 필요
 """,
         )
-        write_map(self.vault)
+        write_atlas(self.vault)
 
-        # At 2026-12-09: old-pref is 90d (clean), old-model is 180d (clean)
+        # At 2026-12-09: old-pref is 90d (clean), old-lens is 180d (clean)
         issues_exact = lint_vault(self.vault, today="2026-12-09")
-        self.assertFalse(any(i.code == "STALE_NODE" and i.path.endswith("old-pref.md") for i in issues_exact))
-        self.assertFalse(any(i.code == "MODEL_REVIEW_DUE" and i.path.endswith("old-model.md") for i in issues_exact))
+        self.assertFalse(any(i.code == "STALE_MEMORY" and i.path.endswith("old-pref.md") for i in issues_exact))
+        self.assertFalse(any(i.code == "LENS_REVIEW_DUE" and i.path.endswith("old-lens.md") for i in issues_exact))
 
-        # At 2026-12-10: old-pref is 91d (STALE_NODE), old-model is 181d (MODEL_REVIEW_DUE)
+        # At 2026-12-10: old-pref is 91d (STALE_MEMORY), old-lens is 181d (LENS_REVIEW_DUE)
         issues = lint_vault(self.vault, today="2026-12-10")
-        self.assertTrue(any(i.code == "STALE_NODE" and i.path.endswith("old-pref.md") for i in issues))
-        self.assertFalse(any(i.code == "STALE_NODE" and i.path.endswith("extended-pref.md") for i in issues))
-        self.assertTrue(any(i.code == "MODEL_REVIEW_DUE" and i.path.endswith("old-model.md") for i in issues))
+        self.assertTrue(any(i.code == "STALE_MEMORY" and i.path.endswith("old-pref.md") for i in issues))
+        self.assertFalse(any(i.code == "STALE_MEMORY" and i.path.endswith("extended-pref.md") for i in issues))
+        self.assertTrue(any(i.code == "LENS_REVIEW_DUE" and i.path.endswith("old-lens.md") for i in issues))
         broken = [i for i in issues if i.code == "BROKEN_SOURCE_REF"]
         self.assertEqual(len(broken), 1)
         self.assertTrue(broken[0].path.endswith("broken-ref.md"))
 
     def test_near_duplicate_detection_and_capture_related_candidates_zero_extra_api(self) -> None:
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/projects/api-dup.md",
+            "memories/projects/api-dup.md",
             """
 ---
 title: 아틀라스 설계 중복 노트
@@ -515,7 +515,7 @@ updated: 2026-12-10
 - 아틀라스 통과율과 변환기 규칙 중복 기록.
 """,
         )
-        write_map(self.vault)
+        write_atlas(self.vault)
 
         # Verify lint never creates .index/engram.db when missing
         self.assertFalse((self.vault / ".index" / "engram.db").exists())
@@ -560,9 +560,9 @@ updated: 2026-12-10
         locked_file = locked_dir / "memo.md"
         locked_file.write_text("# secret\n", encoding="utf-8")
 
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/projects/locked-ref.md",
+            "memories/projects/locked-ref.md",
             f"""
 ---
 title: 권한 제한 소스 참조
@@ -574,9 +574,9 @@ source_ref: {locked_file}
 - 권한 제한 환경에서 오탐 에러 방지 검증.
 """,
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/projects/api-dup2.md",
+            "memories/projects/api-dup2.md",
             """
 ---
 title: 아틀라스 중복 검증용
@@ -587,7 +587,7 @@ updated: 2026-12-10
 - 아틀라스 통과율과 변환기 규칙 중복 기록.
 """,
         )
-        write_map(self.vault)
+        write_atlas(self.vault)
 
         def fake_embed_batch(self_emb: GeminiEmbedder, texts: list[str], *, batch_size: int = 20) -> list[array.array]:
             out = []
@@ -657,9 +657,9 @@ updated: 2026-12-10
                 {"text": "예제 팀은 4월 12일 발표 예정이며 표 형식을 선호한다.", "kind": "preference", "domain": "life"},
             )
             self.assertFalse(c1["deduped"])
-            self.assertIsNotNone(c1["capture_id"])
+            self.assertIsNotNone(c1["trace_id"])
             self.assertEqual(len(calls), 0)
-            self.assertEqual(len(list((self.vault / "captures" / "inbox").glob("*.json"))), 1)
+            self.assertEqual(len(list((self.vault / "traces" / "fresh").glob("*.json"))), 1)
 
             # A leading ASCII sign is literal in free input, including before Korean prose.
             signed = {"text": "- 예제 팀은 4월 12일   발표 예정이며 표 형식을 선호한다", "kind": "preference", "domain": "life"}
@@ -674,9 +674,9 @@ updated: 2026-12-10
             )
             self.assertTrue(c2["deduped"])
             self.assertEqual(c2["reason"], "exact_match")
-            self.assertEqual(c2["matched_source"], "inbox")
+            self.assertEqual(c2["matched_source"], "fresh")
             self.assertEqual(len(calls), 0)
-            self.assertEqual(len(list((self.vault / "captures" / "inbox").glob("*.json"))), 2)
+            self.assertEqual(len(list((self.vault / "traces" / "fresh").glob("*.json"))), 2)
 
             # 3) Metadata enrichment (new review_by or different kind/entities) MUST NOT be suppressed
             c2_enriched = rw.call_tool(
@@ -704,7 +704,7 @@ updated: 2026-12-10
                 self.assertFalse(r1["deduped"], f"First item wrongly deduped: {first_txt}")
                 self.assertFalse(r2["deduped"], f"Second distinct/contradictory item wrongly deduped: {second_txt}")
 
-            # 5) Exact duplicate against active canonical node (History is NOT treated as active)
+            # 5) Exact duplicate against active canonical memory (History is NOT treated as active)
             calls.clear()
             c6 = rw.call_tool(
                 "mem_capture",
@@ -712,7 +712,7 @@ updated: 2026-12-10
             )
             self.assertTrue(c6["deduped"])
             self.assertEqual(c6["reason"], "exact_match")
-            self.assertEqual(c6["matched_source"], "node")
+            self.assertEqual(c6["matched_source"], "memory")
             self.assertEqual(c6["matched_id"], "projects/api-redesign")
             self.assertEqual(len(calls), 0)
 
@@ -722,7 +722,7 @@ updated: 2026-12-10
             )
             self.assertFalse(c6_hist["deduped"])
 
-            # 6) Non-exact paraphrase against canonical node is preserved and returns related_candidates
+            # 6) Non-exact paraphrase against canonical memory is preserved and returns related_candidates
             c7 = rw.call_tool(
                 "mem_capture",
                 {"text": "Atlas 통과율과 변환기 규율 핵심 규칙", "kind": "fact", "domain": "projects"},
@@ -744,7 +744,7 @@ updated: 2026-12-10
                 {"text": "변환기 입력 규칙과 출력 형식의 검증 기준", "kind": "fact", "domain": "projects", "force": True},
             )
             self.assertFalse(c9["deduped"])
-            self.assertIsNotNone(c9["capture_id"])
+            self.assertIsNotNone(c9["trace_id"])
 
             # 9) Permission check still fires BEFORE dedup in capture mode
             cap_srv = EngramMCPServer(self.vault, mode="capture", embed_config=cfg)
@@ -757,9 +757,9 @@ updated: 2026-12-10
     def test_capture_dedup_authority_promotion_numeric_prefix_and_cli_force(self) -> None:
         from engram.cli import main as cli_main
 
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/rules-node.md",
+            "memories/life/rules-memory.md",
             """
 ---
 title: 운영 및 배포 규칙
@@ -773,9 +773,9 @@ updated: 2026-12-10
 - 최대 캐시 비중은 25%가 아니라 10%로 제한한다.
 """,
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/risk-thread.md",
+            "memories/life/risk-thread.md",
             """
 ---
 title: 리스크 검토 스레드
@@ -791,9 +791,9 @@ review_by: 2027-03-10
 - 04.12 발표 예정.
 """,
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/profile-entity.md",
+            "memories/life/profile-entity.md",
             """
 ---
 title: 표 서식 노트
@@ -806,7 +806,7 @@ updated: 2026-12-10
 - Prefers compact tables.
 """,
         )
-        write_map(self.vault)
+        write_atlas(self.vault)
 
         # 1) Unsynced vault: exact_match still populates related_candidates
         self.assertFalse((self.vault / ".index" / "engram.db").exists())
@@ -816,8 +816,8 @@ updated: 2026-12-10
             {"text": "Do not deploy to production on Fridays.", "kind": "preference", "domain": "life"},
         )
         self.assertTrue(exact_unsynced["deduped"])
-        self.assertEqual(exact_unsynced["matched_id"], "life/rules-node")
-        self.assertTrue(any(c["id"] == "life/rules-node" for c in exact_unsynced["related_candidates"]))
+        self.assertEqual(exact_unsynced["matched_id"], "life/rules-memory")
+        self.assertTrue(any(c["id"] == "life/rules-memory" for c in exact_unsynced["related_candidates"]))
 
         # 1b) Metadata enrichment (new entities) and kind promotions (entity -> preference/thread) MUST NOT be deduped
         for enriched in (
@@ -842,11 +842,11 @@ updated: 2026-12-10
             self.assertFalse(res["deduped"], f"Unexpected exact_match dedup for: {distinct}")
 
         # 3) Authority promotion: thread -> decision and radar/fact -> direct/decision MUST NOT be suppressed
-        promo_node = rw.call_tool(
+        promo_memory = rw.call_tool(
             "mem_capture",
             {"text": "5% 오류 기준을 적용한다.", "kind": "decision", "domain": "life", "stakes": "normal"},
         )
-        self.assertFalse(promo_node["deduped"])
+        self.assertFalse(promo_memory["deduped"])
 
         cap_srv = EngramMCPServer(self.vault, mode="capture", embed_config=EmbedConfig(enabled=False))
         radar = cap_srv.call_tool("mem_capture", {"text": "예제 문서 변경 정책 확정", "kind": "fact"})
@@ -875,7 +875,7 @@ updated: 2026-12-10
         self.assertEqual(rc, 0)
         cli_out = json.loads(buf.getvalue())
         self.assertFalse(cli_out["deduped"])
-        self.assertIsNotNone(cli_out["capture_id"])
+        self.assertIsNotNone(cli_out["trace_id"])
 
     def test_ro_recall_never_writes_db_and_survives_readonly_index_dir(self) -> None:
         db_file = self.vault / ".index" / "engram.db"
@@ -894,32 +894,32 @@ updated: 2026-12-10
         finally:
             index_dir.chmod(0o755)
 
-    def test_vault_boundary_blocks_root_inbox_and_index_symlinks(self) -> None:
+    def test_vault_boundary_blocks_root_fresh_and_index_symlinks(self) -> None:
         outside_md = Path(self.tmp.name) / "outside_secret.md"
         outside_md.write_text("OUTSIDE_SECRET_DATA\n", encoding="utf-8")
         outside_dir = Path(self.tmp.name) / "outside_dir"
         outside_dir.mkdir()
 
-        # Symlink HORIZON.md -> blocked by mem_orient & flagged by lint
-        horizon = self.vault / "HORIZON.md"
-        horizon.unlink()
-        horizon.symlink_to(outside_md)
+        # Symlink COMPASS.md -> blocked by mem_orient & flagged by lint
+        compass = self.vault / "COMPASS.md"
+        compass.unlink()
+        compass.symlink_to(outside_md)
         ro = EngramMCPServer(self.vault, mode="ro", embed_config=EmbedConfig(enabled=False))
         with self.assertRaises(PermissionError):
             ro.orient({})
         issues = lint_vault(self.vault, today="2026-12-10")
-        self.assertTrue(any(i.code == "SYMLINK_ESCAPE" and i.path == "HORIZON.md" for i in issues))
-        horizon.unlink()
-        horizon.write_text("# Horizon\n", encoding="utf-8")
+        self.assertTrue(any(i.code == "SYMLINK_ESCAPE" and i.path == "COMPASS.md" for i in issues))
+        compass.unlink()
+        compass.write_text("# Compass\n", encoding="utf-8")
 
-        # Symlink captures/inbox -> blocked by write_capture
-        inbox = self.vault / "captures" / "inbox"
-        inbox.rmdir()
-        inbox.symlink_to(outside_dir)
+        # Symlink traces/fresh -> blocked by write_trace
+        fresh = self.vault / "traces" / "fresh"
+        fresh.rmdir()
+        fresh.symlink_to(outside_dir)
         with self.assertRaises(PermissionError):
-            write_capture(self.vault, mode="rw", text="must not escape")
-        inbox.unlink()
-        inbox.mkdir()
+            write_trace(self.vault, mode="rw", text="must not escape")
+        fresh.unlink()
+        fresh.mkdir()
 
         # Symlink .index/engram.db -> blocked by EngramIndex.sync
         db_link = self.vault / ".index" / "engram.db"
@@ -929,39 +929,39 @@ updated: 2026-12-10
             idx.sync()
         db_link.unlink()
 
-    def test_unreadable_nodes_and_inbox_emit_inspection_blocked_and_preserve_index(self) -> None:
+    def test_unreadable_memories_and_fresh_emit_inspection_blocked_and_preserve_index(self) -> None:
         rw = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False))
         c1 = rw.call_tool("mem_capture", {"text": "읽기 권한 테스트 캡처", "kind": "fact", "domain": "life"})
         self.assertFalse(c1["deduped"])
 
-        locked_node = _write_doc(
+        locked_memory = _write_memory(
             self.vault,
-            "nodes/life/locked-node.md",
+            "memories/life/locked-memory.md",
             "---\ntitle: 잠긴 노드\nkind: entity\nsummary: 권한 테스트\nupdated: 2026-12-10\n---\n- 내용\n",
         )
-        write_map(self.vault)
+        write_atlas(self.vault)
         EngramIndex(self.vault, EmbedConfig(enabled=False)).sync()
 
-        inbox = self.vault / "captures" / "inbox"
+        fresh = self.vault / "traces" / "fresh"
         try:
-            locked_node.chmod(0o000)
-            inbox.chmod(0o000)
+            locked_memory.chmod(0o000)
+            fresh.chmod(0o000)
 
             issues = lint_vault(self.vault, today="2026-12-10")
             blocked = {i.path for i in issues if i.code == "INSPECTION_BLOCKED"}
-            self.assertIn("nodes/life/locked-node.md", blocked)
-            self.assertIn("captures/inbox", blocked)
+            self.assertIn("memories/life/locked-memory.md", blocked)
+            self.assertIn("traces/fresh", blocked)
 
-            # Partial blocked sync MUST NOT erase existing indexed docs/captures
+            # Partial blocked sync MUST NOT erase existing indexed memories/traces
             sync_info = EngramIndex(self.vault, EmbedConfig(enabled=False)).sync()
             self.assertTrue(sync_info["scan_errors"])
             with contextlib.closing(sqlite3.connect(self.vault / ".index" / "engram.db")) as conn:
-                doc_ids = {r[0] for r in conn.execute("SELECT id FROM docs")}
-                cap_ids = {r[0] for r in conn.execute("SELECT capture_id FROM captures")}
-            self.assertIn("life/locked-node", doc_ids)
-            self.assertIn(c1["capture_id"], cap_ids)
+                memory_ids = {r[0] for r in conn.execute("SELECT id FROM memories")}
+                cap_ids = {r[0] for r in conn.execute("SELECT trace_id FROM traces")}
+            self.assertIn("life/locked-memory", memory_ids)
+            self.assertIn(c1["trace_id"], cap_ids)
 
-            # Dreaming gate script MUST wakeAgent=True when inbox is unreadable
+            # Dreaming gate script MUST wakeAgent=True when fresh is unreadable
             proc = subprocess.run(
                 [
                     sys.executable,
@@ -977,8 +977,8 @@ updated: 2026-12-10
             self.assertGreater(gate["scan_errors"], 0)
             self.assertGreater(gate["lint_errors"], 0)
         finally:
-            locked_node.chmod(0o644)
-            inbox.chmod(0o755)
+            locked_memory.chmod(0o644)
+            fresh.chmod(0o755)
 
     def test_concurrent_capture_embeddings_and_indexing_failure_isolation(self) -> None:
         # 1) Delayed network embedding does NOT lock DB for concurrent second capture
@@ -1014,12 +1014,12 @@ updated: 2026-12-10
             self.assertEqual(len(res1_holder), 1)
             self.assertTrue(res1_holder[0]["indexed_immediately"])
 
-        # 2) Post-write indexing SQLite error returns durable capture_id + indexed_immediately=False
+        # 2) Post-write indexing SQLite error returns durable trace_id + indexed_immediately=False
         rw_plain = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False))
         with patch.object(EngramIndex, "sync", side_effect=sqlite3.OperationalError("database is locked")):
             out = rw_plain.call_tool("mem_capture", {"text": "durable-despite-db-lock", "kind": "fact"})
         self.assertFalse(out["deduped"])
-        self.assertIsNotNone(out["capture_id"])
+        self.assertIsNotNone(out["trace_id"])
         self.assertFalse(out["indexed_immediately"])
         self.assertIn("database is locked", out["index_error"])
         self.assertTrue((self.vault / str(out["rel_path"])).is_file())
@@ -1062,7 +1062,7 @@ updated: 2026-12-10
             t_sync1 = threading.Thread(target=lambda: EngramIndex(self.vault, EmbedConfig(enabled=False)).sync())
             t_sync1.start()
             self.assertTrue(sync1_entered.wait(timeout=3.0))
-            rec_new = write_capture(self.vault, mode="rw", text="newer-capture-during-sync1", kind="fact")
+            rec_new = write_trace(self.vault, mode="rw", text="newer-capture-during-sync1", kind="fact")
             t_sync2 = threading.Thread(target=lambda: EngramIndex(self.vault, EmbedConfig(enabled=False)).sync())
             t_sync2.start()
             time.sleep(0.05)
@@ -1071,42 +1071,42 @@ updated: 2026-12-10
             t_sync2.join(timeout=5.0)
 
         with contextlib.closing(sqlite3.connect(self.vault / ".index" / "engram.db")) as conn:
-            cap_ids = {r[0] for r in conn.execute("SELECT capture_id FROM captures")}
-        self.assertIn(rec_new.capture_id, cap_ids)
+            cap_ids = {r[0] for r in conn.execute("SELECT trace_id FROM traces")}
+        self.assertIn(rec_new.trace_id, cap_ids)
 
-    def test_sql_domain_filter_before_limit_and_archived_mem_read_contract(self) -> None:
-        # 61 docs in domain life + 1 doc in domain planning sharing same token -> domain='planning' must find it
+    def test_sql_domain_filter_before_limit_and_dormant_mem_read_contract(self) -> None:
+        # 61 memories in domain life + 1 memory in domain planning sharing same token -> domain='planning' must find it
         for i in range(61):
-            _write_doc(
+            _write_memory(
                 self.vault,
-                f"nodes/life/bulk-{i:02d}.md",
+                f"memories/life/bulk-{i:02d}.md",
                 f"---\ntitle: 공통토큰알파 {i}\nkind: entity\nsummary: 공통토큰알파 대량 문서 {i}\nupdated: 2026-12-10\n---\n공통토큰알파 본문 {i}\n",
             )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/planning/needle.md",
+            "memories/planning/needle.md",
             "---\ntitle: 기획 바늘\nkind: entity\nsummary: 공통토큰알파 기획 단건\nupdated: 2026-12-10\n---\n공통토큰알파 기획 기록\n",
         )
-        write_map(self.vault)
+        write_atlas(self.vault)
 
         rw = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False))
         res = rw.recall({"query": "공통토큰알파", "domain": "planning", "hops": 0})
         self.assertEqual([h["id"] for h in res["hits"]], ["planning/needle"])
 
-        # Archived direct mem_read requires include_history=True
+        # Dormant direct mem_read requires include_history=True
         with self.assertRaises(ValueError):
-            rw.read({"id": "archive/2026/old-project"})
-        arch_ok = rw.read({"id": "archive/2026/old-project", "include_history": True})
-        self.assertEqual(arch_ok["status"], "archived")
+            rw.read({"id": "dormant/2026/old-project"})
+        arch_ok = rw.read({"id": "dormant/2026/old-project", "include_history": True})
+        self.assertEqual(arch_ok["status"], "dormant")
         self.assertIn("만료된옛프로젝트알파", arch_ok["body"])
 
     def test_lint_cache_model_selection_corrupt_blob_and_migration_safety(self) -> None:
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/projects/api-dup-m4.md",
+            "memories/projects/api-dup-m4.md",
             "---\ntitle: 아틀라스 중복 M4\nkind: entity\nsummary: 아틀라스 변환기 규율\nupdated: 2026-12-10\n---\n- 아틀라스 통과율\n",
         )
-        write_map(self.vault)
+        write_atlas(self.vault)
 
         def fake_embed_batch(self_emb: GeminiEmbedder, texts: list[str], *, batch_size: int = 20) -> list[array.array]:
             return [
@@ -1118,7 +1118,7 @@ updated: 2026-12-10
         with patch.object(GeminiEmbedder, "embed_batch", fake_embed_batch):
             EngramIndex(self.vault, cfg).sync(embed_missing=True)
 
-        # Inject 5 stale old-model rows + 1 corrupted odd-length BLOB row
+        # Inject 5 stale old-lens rows + 1 corrupted odd-length BLOB row
         with contextlib.closing(sqlite3.connect(self.vault / ".index" / "engram.db")) as conn:
             with conn:
                 dummy_vec = normalize_vector([1.0, 0.0, 0.0, 0.0]).tobytes()
@@ -1137,29 +1137,29 @@ updated: 2026-12-10
         self.assertIn("NEAR_DUPLICATE", codes)
         self.assertIn("CORRUPT_EMBEDDING_CACHE", codes)
 
-        # Migration safety: empty source or existing live vault without allow_overwrite MUST NOT wipe docs
+        # Migration safety: empty source or existing live vault without allow_overwrite MUST NOT wipe memories
         from tests import publication_fixture as mig
 
         empty_src = Path(self.tmp.name) / "empty_src"
         empty_src.mkdir()
         with self.assertRaises(ValueError):
             mig.migrate(empty_src, self.vault, init_git=False)
-        self.assertTrue((self.vault / "nodes/projects/api-redesign.md").is_file())
+        self.assertTrue((self.vault / "memories/projects/api-redesign.md").is_file())
 
         mini_src = Path(self.tmp.name) / "mini_src"
         (mini_src / "entities").mkdir(parents=True)
         (mini_src / "entities" / "sample.md").write_text("# Sample\n\nBody text.\n", encoding="utf-8")
         with self.assertRaises(FileExistsError):
             mig.migrate(mini_src, self.vault, init_git=False)
-        self.assertTrue((self.vault / "nodes/projects/api-redesign.md").is_file())
+        self.assertTrue((self.vault / "memories/projects/api-redesign.md").is_file())
 
-    def test_ro_empty_db_special_uri_chars_partial_scan_map_safety_and_migration_perm(self) -> None:
+    def test_ro_empty_db_special_uri_chars_partial_scan_atlas_safety_and_migration_perm(self) -> None:
         # 1) Empty/uninitialized engram.db must NOT crash _connect_ro with RuntimeError
         empty_db = self.vault / ".index" / "engram.db"
         with contextlib.closing(sqlite3.connect(empty_db)):
             pass
         idx = EngramIndex(self.vault, EmbedConfig(enabled=False))
-        self.assertEqual(idx.find_related_docs("변환기"), [])
+        self.assertEqual(idx.find_related_memories("변환기"), [])
         ro = EngramMCPServer(self.vault, mode="ro", embed_config=EmbedConfig(model="gemini-embedding-2", dim=4, enabled=True))
         with patch.object(GeminiEmbedder, "embed", return_value=normalize_vector([1.0, 0.0, 0.0, 0.0])):
             res_empty = ro.recall({"query": "변환기"})
@@ -1172,57 +1172,57 @@ updated: 2026-12-10
         for name in ("vault?q=1", "vault#frag", "vault%20pct"):
             sp_vault = sp_root / name
             init_vault(sp_vault, ["life"], init_git=False)
-            _write_doc(
+            _write_memory(
                 sp_vault,
-                "nodes/life/a.md",
+                "memories/life/a.md",
                 "---\ntitle: 특수경로 A\nkind: entity\nsummary: 특수경로 테스트\nupdated: 2026-12-10\n---\n본문\n",
             )
-            write_map(sp_vault)
+            write_atlas(sp_vault)
             sp_idx = EngramIndex(sp_vault, EmbedConfig(enabled=False))
             sp_idx.sync()
-            self.assertTrue(sp_idx.find_related_docs("특수경로"))
+            self.assertTrue(sp_idx.find_related_memories("특수경로"))
             sp_issues = lint_vault(sp_vault, today="2026-12-10")
             self.assertEqual([i for i in sp_issues if i.severity == "error"], [])
         self.assertFalse((sp_root / "vault").exists(), "Unescaped SQLite URI created stray file outside vault")
 
-        # 3) chmod 0o400 subdir emits INSPECTION_BLOCKED only (not SYMLINK_ESCAPE, MAP_DRIFT, or BROKEN_WIKILINK)
-        #    and write_map fails closed instead of erasing unreadable nodes from MAP.md
-        (self.vault / "HORIZON.md").write_text("# Horizon\n- [[life/perm-node]]\n", encoding="utf-8")
-        _write_doc(
+        # 3) chmod 0o400 subdir emits INSPECTION_BLOCKED only (not SYMLINK_ESCAPE, ATLAS_DRIFT, or BROKEN_LINK)
+        #    and write_atlas fails closed instead of erasing unreadable memories from ATLAS.md
+        (self.vault / "COMPASS.md").write_text("# Compass\n- [[life/perm-memory]]\n", encoding="utf-8")
+        _write_memory(
             self.vault,
-            "nodes/life/perm-node.md",
+            "memories/life/perm-memory.md",
             "---\ntitle: 권한 노드\nkind: entity\nsummary: 권한 경계\nupdated: 2026-12-10\n---\n본문\n",
         )
-        write_map(self.vault)
-        map_before = (self.vault / "MAP.md").read_text(encoding="utf-8")
-        life_dir = self.vault / "nodes" / "life"
+        write_atlas(self.vault)
+        atlas_before = (self.vault / "ATLAS.md").read_text(encoding="utf-8")
+        life_dir = self.vault / "memories" / "life"
         life_dir.chmod(0o400)
         try:
             issues = lint_vault(self.vault, today="2026-12-10")
             codes = {i.code for i in issues}
             self.assertIn("INSPECTION_BLOCKED", codes)
             self.assertNotIn("SYMLINK_ESCAPE", codes)
-            self.assertNotIn("MAP_DRIFT", codes)
-            self.assertNotIn("BROKEN_WIKILINK", codes)
+            self.assertNotIn("ATLAS_DRIFT", codes)
+            self.assertNotIn("BROKEN_LINK", codes)
             with self.assertRaises(PermissionError):
-                write_map(self.vault)
-            self.assertEqual((self.vault / "MAP.md").read_text(encoding="utf-8"), map_before)
+                write_atlas(self.vault)
+            self.assertEqual((self.vault / "ATLAS.md").read_text(encoding="utf-8"), atlas_before)
         finally:
             life_dir.chmod(0o755)
 
-        # 4) Migration fails fast with PermissionError when dst_vault/nodes is unreadable
+        # 4) Migration fails fast with PermissionError when dst_vault/memories is unreadable
         from tests import publication_fixture as mig
 
         mini_src = Path(self.tmp.name) / "mini_src_perm"
         (mini_src / "entities").mkdir(parents=True)
         (mini_src / "entities" / "sample.md").write_text("# Sample\n\nBody.\n", encoding="utf-8")
-        nodes_dir = self.vault / "nodes"
-        nodes_dir.chmod(0o000)
+        memories_dir = self.vault / "memories"
+        memories_dir.chmod(0o000)
         try:
             with self.assertRaises(PermissionError):
                 mig.migrate(mini_src, self.vault, init_git=False, allow_overwrite=False)
         finally:
-            nodes_dir.chmod(0o755)
+            memories_dir.chmod(0o755)
 
         # 5) .index replaced by a regular file must NOT crash lint_vault with NotADirectoryError
         file_idx_vault = Path(self.tmp.name) / "file_index_vault"
@@ -1232,13 +1232,13 @@ updated: 2026-12-10
         file_idx_issues = lint_vault(file_idx_vault, today="2026-12-10")
         self.assertIsInstance(file_idx_issues, list)
 
-        # 6) Entity coverage check in node dedup uses token/ID boundaries, not raw substring matching
-        _write_doc(
+        # 6) Entity coverage check in memory dedup uses token/ID boundaries, not raw substring matching
+        _write_memory(
             self.vault,
-            "nodes/life/rain-note.md",
+            "memories/life/rain-note.md",
             "---\ntitle: 날씨 요약\nkind: entity\nsummary: Daily rain forecast summary\nupdated: 2026-12-10\n---\nPaid in full on schedule.\n",
         )
-        write_map(self.vault)
+        write_atlas(self.vault)
         rw_ent = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False))
         for ent_val in ("ai", "life/r"):
             r_sub = rw_ent.call_tool(
@@ -1247,105 +1247,105 @@ updated: 2026-12-10
             )
             self.assertFalse(r_sub["deduped"], f"Substring entity wrongly treated as covered: {ent_val}")
 
-    def test_lint_enforces_active_summary_hygiene_and_preserves_archived_cap(self) -> None:
-        _write_doc(
+    def test_lint_enforces_active_summary_hygiene_and_preserves_dormant_cap(self) -> None:
+        _write_memory(
             self.vault,
-            "nodes/life/too-long.md",
+            "memories/life/too-long.md",
             f"---\ntitle: 긴 요약\nkind: entity\nsummary: {'가' * 101}\nupdated: 2026-12-10\n---\n본문\n",
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/truncated-dots.md",
+            "memories/life/truncated-dots.md",
             "---\ntitle: 끊긴 요약\nkind: entity\nsummary: 중간에 끊긴 문장...\nupdated: 2026-12-10\n---\n본문\n",
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/truncated-unicode.md",
+            "memories/life/truncated-unicode.md",
             "---\ntitle: 유니코드 말줄임\nkind: entity\nsummary: 유니코드 말줄임표…\nupdated: 2026-12-10\n---\n본문\n",
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/meta-source.md",
+            "memories/life/meta-source.md",
             "---\ntitle: 출처 잡음\nkind: entity\nsummary: \"요약 문장 [Source: #channel ts=1700000000]\"\nupdated: 2026-12-10\n---\n본문\n",
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/clean-boundary.md",
+            "memories/life/clean-boundary.md",
             f"---\ntitle: 경계 정상\nkind: entity\nsummary: {'나' * 100}\nupdated: 2026-12-10\n---\n본문\n",
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "archive/2026/legacy-archived.md",
-            f"---\ntitle: 과거 아카이브\nkind: entity\nstatus: archived\nsummary: \"{'다' * 120} [Source: old]...\"\nupdated: 2026-12-10\n---\n본문\n",
+            "dormant/2026/legacy-dormant.md",
+            f"---\ntitle: 과거 아카이브\nkind: entity\nstatus: dormant\nsummary: \"{'다' * 120} [Source: old]...\"\nupdated: 2026-12-10\n---\n본문\n",
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "archive/2026/overlong-archived.md",
-            f"---\ntitle: 초과 아카이브\nkind: entity\nstatus: archived\nsummary: {'라' * 141}\nupdated: 2026-12-10\n---\n본문\n",
+            "dormant/2026/overlong-dormant.md",
+            f"---\ntitle: 초과 아카이브\nkind: entity\nstatus: dormant\nsummary: {'라' * 141}\nupdated: 2026-12-10\n---\n본문\n",
         )
-        write_map(self.vault)
+        write_atlas(self.vault)
 
         issues = lint_vault(self.vault, today="2026-12-10")
         by_path_code = {(i.path, i.code, i.severity) for i in issues}
-        self.assertIn(("nodes/life/too-long.md", "SUMMARY_TOO_LONG", "error"), by_path_code)
-        self.assertIn(("nodes/life/truncated-dots.md", "TRUNCATED_SUMMARY", "error"), by_path_code)
-        self.assertIn(("nodes/life/truncated-unicode.md", "TRUNCATED_SUMMARY", "error"), by_path_code)
-        self.assertIn(("nodes/life/meta-source.md", "SUMMARY_META_NOISE", "error"), by_path_code)
-        self.assertFalse(any(i.path == "nodes/life/clean-boundary.md" for i in issues))
-        self.assertFalse(any(i.path == "archive/2026/legacy-archived.md" for i in issues))
-        self.assertIn(("archive/2026/overlong-archived.md", "SUMMARY_TOO_LONG", "error"), by_path_code)
+        self.assertIn(("memories/life/too-long.md", "SUMMARY_TOO_LONG", "error"), by_path_code)
+        self.assertIn(("memories/life/truncated-dots.md", "TRUNCATED_SUMMARY", "error"), by_path_code)
+        self.assertIn(("memories/life/truncated-unicode.md", "TRUNCATED_SUMMARY", "error"), by_path_code)
+        self.assertIn(("memories/life/meta-source.md", "SUMMARY_META_NOISE", "error"), by_path_code)
+        self.assertFalse(any(i.path == "memories/life/clean-boundary.md" for i in issues))
+        self.assertFalse(any(i.path == "dormant/2026/legacy-dormant.md" for i in issues))
+        self.assertIn(("dormant/2026/overlong-dormant.md", "SUMMARY_TOO_LONG", "error"), by_path_code)
 
     def test_alias_expansion_span_anchored_phrase_and_non_stacking(self) -> None:
         # 1) Cross-word and mid-word substrings must NOT trigger alias expansion
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/studio.md",
+            "memories/life/studio.md",
             '---\ntitle: Open Studio 패키지\naliases: ["Open Studio", "오픈스튜디오", "오스"]\nkind: entity\nsummary: 오픈스튜디오 패키지\nupdated: 2026-12-10\n---\nOpen Studio 기간 한정.\n',
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/data-proc.md",
+            "memories/life/data-proc.md",
             "---\ntitle: 전시 오디오 스피커 구성\nkind: entity\nsummary: 전시 오디오 스피커 구성 정의\nupdated: 2026-12-10\n---\n전시 오디오 스피커 구성 문서.\n",
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/grid.md",
+            "memories/life/grid.md",
             '---\ntitle: GRID 자동화\naliases: ["GRID", "그리드"]\nkind: entity\nsummary: GRID 운영 자동화\nupdated: 2026-12-10\n---\nGRID 자동화.\n',
         )
         # 2) Shared entity alias owner must NOT hijack sibling query via double-stacked self-boost
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/owner.md",
+            "memories/life/owner.md",
             '---\ntitle: 팀 소개\naliases: ["예제팀", "sampleteam", "Example Team"]\nkind: entity\nsummary: 예제팀 팀 개요\nupdated: 2026-12-10\n---\n이름: 예제팀(sampleteam).\n',
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/tooling.md",
+            "memories/life/tooling.md",
             '---\ntitle: 도구 관리 이력\naliases: ["문서 렌더링", "Rendering"]\nkind: entity\nsummary: 문서 렌더링 관리\nupdated: 2026-12-10\n---\n도구함 문서 렌더링 기록.\n',
         )
         # 3) Multi-word alias expansion must stay phrase-level (never split "페이퍼 키트" into "페이퍼" OR "키트")
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/paper-kit.md",
+            "memories/life/paper-kit.md",
             '---\ntitle: PAPER KIT 보상\naliases: ["Paper Kit", "페이퍼 키트"]\nkind: entity\nsummary: PAPER KIT 보상 연계\nupdated: 2026-12-10\n---\nPAPER KIT 보상.\n',
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/paper-noise.md",
+            "memories/life/paper-noise.md",
             "---\ntitle: 페이퍼 일반 공지\nkind: entity\nsummary: 페이퍼 일반 운영 공지\nupdated: 2026-12-10\n---\n페이퍼 운영 일반 공지.\n",
         )
         # 4) Bilingual bridge + Korean particle stripping still work for positive queries
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/review.md",
-            '---\ntitle: Doc Review 개편\naliases: ["문서검토", "Doc Review"]\nkind: decision\nsummary: Doc Review 비용 개편\nupdated: 2026-12-10\nreview_by: 2027-03-31\n---\nDoc Review 비용 개편 결정.\n',
+            "memories/life/review.md",
+            '---\ntitle: Memory Review 개편\naliases: ["문서검토", "Memory Review"]\nkind: decision\nsummary: Memory Review 비용 개편\nupdated: 2026-12-10\nreview_by: 2027-03-31\n---\nDoc Review 비용 개편 결정.\n',
         )
-        _write_doc(
+        _write_memory(
             self.vault,
-            "nodes/life/review-english-only.md",
-            "---\ntitle: Pricing Renovation\nkind: entity\nsummary: Doc Review pricing renovation\nupdated: 2026-12-10\n---\nDoc Review pricing renovation details.\n",
+            "memories/life/review-english-only.md",
+            "---\ntitle: Pricing Renovation\nkind: entity\nsummary: Memory Review pricing renovation\nupdated: 2026-12-10\n---\nDoc Review pricing renovation details.\n",
         )
-        write_map(self.vault)
+        write_atlas(self.vault)
 
         idx = EngramIndex(self.vault, embed_config=EmbedConfig(enabled=False))
         idx.sync()
@@ -1362,7 +1362,7 @@ updated: 2026-12-10
         r_tool = idx.recall("예제팀 도구함 문서 렌더링", limit=3)
         self.assertEqual(r_tool.hits[0].id, "life/tooling")
 
-        # Multi-word alias phrase must not boost unrelated "페이퍼" doc
+        # Multi-word alias phrase must not boost unrelated "페이퍼" memory
         r_kit = idx.recall("PAPER KIT 출시 승인", limit=5)
         noise_hit = next((h for h in r_kit.hits if h.id == "life/paper-noise"), None)
         self.assertIsNone(noise_hit)
@@ -1372,15 +1372,15 @@ updated: 2026-12-10
             r_sf = idx.recall(q, limit=3)
             ids = [h.id for h in r_sf.hits[:2]]
             self.assertEqual(ids[0], "life/review", f"query={q}")
-            self.assertIn("life/review-english-only", ids, f"query={q} missed English-only bridged doc")
+            self.assertIn("life/review-english-only", ids, f"query={q} missed English-only bridged memory")
 
         # Control-char safety: NUL byte inside alias must never raise FTS5 OperationalError
         from engram.index import _fts_phrase_tri_query
         self.assertEqual(_fts_phrase_tri_query(("ab\x00cd",), "{title}"), '{title}: ("ab cd")')
 
     def test_document_embedding_policy_is_top_level_and_fails_closed(self):
-        from engram.vault import load_doc
-        path = self.vault / "nodes/life/example.md"
+        from engram.vault import load_memory
+        path = self.vault / "memories/life/example.md"
         for metadata, blocked, invalid in (
             ("no_embed: true\nmetadata:\n  no_embed: false", True, False),
             ("no_embed: false\nmetadata:\n  no_embed: true", False, False),
@@ -1390,11 +1390,11 @@ updated: 2026-12-10
             ("no_embed: maybe", True, True), ('no_embed: "false"', True, True),
         ):
             with self.subTest(metadata=metadata):
-                _write_doc(self.vault, "nodes/life/example.md",
+                _write_memory(self.vault, "memories/life/example.md",
                            f"---\ntitle: Policy probe\nkind: entity\nsummary: Probe\nupdated: 2026-12-10\n{metadata}\n---\nBody")
-                doc = load_doc(self.vault, path)
-                self.assertEqual(doc.no_embed, blocked)
-                self.assertEqual(any(i.path == doc.rel_path and i.code == "BAD_FRONTMATTER"
+                memory = load_memory(self.vault, path)
+                self.assertEqual(memory.no_embed, blocked)
+                self.assertEqual(any(i.path == memory.rel_path and i.code == "BAD_FRONTMATTER"
                                      for i in lint_vault(self.vault)), invalid)
                 idx = EngramIndex(self.vault, EmbedConfig(enabled=True, dim=2))
                 with patch.object(GeminiEmbedder, "embed_batch",
@@ -1404,8 +1404,8 @@ updated: 2026-12-10
                 if blocked:
                     self.assertFalse(any("Policy probe" in text for text in submitted))
 
-    def test_document_opt_out_scope_for_captures_and_queries(self):
-        _write_doc(self.vault, "nodes/life/optout.md",
+    def test_document_opt_out_scope_for_traces_and_queries(self):
+        _write_memory(self.vault, "memories/life/optout.md",
                    "---\ntitle: PrivateDocMarker\nno_embed: true\n---\nPrivateDocBody")
         EngramMCPServer(self.vault, embed_config=EmbedConfig(enabled=False)).call_tool("mem_capture", {"text": "IndependentCaptureMarker"})
         index = EngramIndex(self.vault, EmbedConfig(enabled=True, dim=2))
@@ -1424,7 +1424,7 @@ updated: 2026-12-10
         import unicodedata
         long_body = ("A" * 280) + " 여기서 문서검토 개편 핵심 결론이 나옴 " + ("B" * 100)
         for slug, body in (("history", "Current\n## History\nDoc Review"), ("active", long_body)):
-            _write_doc(self.vault, f"nodes/life/normal-{slug}.md", f"---\ntitle: Neutral\n---\n{body}")
+            _write_memory(self.vault, f"memories/life/normal-{slug}.md", f"---\ntitle: Neutral\n---\n{body}")
         idx = EngramIndex(self.vault)
         def ids(q, **kw):
             return [h.id for h in idx.recall(q, **kw).hits]
@@ -1436,23 +1436,23 @@ updated: 2026-12-10
         self.assertEqual([h.id for h in nfd_res.hits], [h.id for h in nfc_res.hits])
         self.assertEqual(nfd_res.hits[0].snippet, nfc_res.hits[0].snippet)
         self.assertIn("문서검토 개편 핵심 결론", nfd_res.hits[0].snippet)
-        _write_doc(self.vault, "nodes/life/normal-active.md",
+        _write_memory(self.vault, "memories/life/normal-active.md",
                    f"---\ntitle: Neutral\n---\n{unicodedata.normalize('NFD', long_body)}")
-        nfd_doc_res = idx.recall("문서검토")
-        self.assertIn("life/normal-active", [h.id for h in nfd_doc_res.hits])
-        self.assertIn("문서검토 개편 핵심 결론", nfd_doc_res.hits[0].snippet)
+        nfd_memory_res = idx.recall("문서검토")
+        self.assertIn("life/normal-active", [h.id for h in nfd_memory_res.hits])
+        self.assertIn("문서검토 개편 핵심 결론", nfd_memory_res.hits[0].snippet)
 
     def test_legacy_schema_upgrade_preserves_embedding_cache(self):
         import sqlite3
-        _write_doc(self.vault, "nodes/life/v2-doc.md", "---\ntitle: LegacyV2\n---\nCurrent\n## History\nDoc Review")
+        _write_memory(self.vault, "memories/life/v2-memory.md", "---\ntitle: LegacyV2\n---\nCurrent\n## History\nDoc Review")
         idx = EngramIndex(self.vault)
         idx.sync()
         db_path = self.vault / ".index" / "engram.db"
         conn = sqlite3.connect(str(db_path))
         try:
-            conn.execute("DROP TABLE docs_fts_tri")
+            conn.execute("DROP TABLE memories_fts_tri")
             conn.execute(
-                "CREATE VIRTUAL TABLE docs_fts_tri USING fts5("
+                "CREATE VIRTUAL TABLE memories_fts_tri USING fts5("
                 "id UNINDEXED, title, aliases, summary, active_body, history_body, compact_text, tokenize='trigram')"
             )
             conn.execute("UPDATE schema_meta SET value = '2' WHERE key = 'schema_version'")
@@ -1465,28 +1465,28 @@ updated: 2026-12-10
         finally:
             conn.close()
         res = idx.recall("docreview", include_history=True)
-        self.assertIn("life/v2-doc", [h.id for h in res.hits])
+        self.assertIn("life/v2-memory", [h.id for h in res.hits])
         conn = sqlite3.connect(str(db_path))
         try:
             ver = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()[0]
             cached = conn.execute("SELECT content_hash FROM embedding_cache WHERE content_hash = 'deadbeef'").fetchone()
-            self.assertEqual(ver, "5")
+            self.assertEqual(ver, "6")
             self.assertIsNotNone(cached)
         finally:
             conn.close()
 
     def test_short_noun_does_not_expand_as_a_particle(self):
         from engram.index import _expand_alias_terms
-        vocab = {"burn": ("건조", "drying"), "object": ("문서검토", "Doc Review")}
+        vocab = {"burn": ("건조", "drying"), "object": ("문서검토", "Memory Review")}
         self.assertEqual(_expand_alias_terms("건조로", vocab), ())
-        self.assertIn("Doc Review", _expand_alias_terms("문서검토의", vocab))
+        self.assertIn("Memory Review", _expand_alias_terms("문서검토의", vocab))
 
     def test_maintenance_requires_rw_and_disabled_diagnostic_is_offline(self):
         import io
         from engram.cli import main
         untouched = Path(self.tmp.name) / "untouched"
         for mode in ("ro", "capture"):
-            for command in ("init", "build-map", "reindex"):
+            for command in ("init", "build-atlas", "reindex"):
                 with self.subTest(mode=mode, command=command), contextlib.redirect_stderr(io.StringIO()):
                     with self.assertRaises(SystemExit) as stopped:
                         main(["--vault", str(untouched), "--mode", mode, command])
@@ -1522,13 +1522,13 @@ updated: 2026-12-10
 
     def test_false_text_cannot_enable_boolean_options(self):
         server = EngramMCPServer(self.vault, embed_config=EmbedConfig(enabled=False))
-        for tool, args in [("mem_context", {"include_map": "false"}),
+        for tool, args in [("mem_context", {"include_atlas": "false"}),
                            ("mem_context", {"ids": ["test"], "include_history": "false"}),
                            ("mem_context", {"query": "test", "include_history": 1}),
                            ("mem_capture", {"text": "new", "force": "false"})]:
             with self.subTest(tool=tool), self.assertRaisesRegex(ValueError, "boolean"):
                 server.call_tool(tool, args)
-        self.assertEqual(list((self.vault / "captures/inbox").glob("*.json")), [])
+        self.assertEqual(list((self.vault / "traces/fresh").glob("*.json")), [])
 
 
 if __name__ == "__main__":

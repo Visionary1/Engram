@@ -12,7 +12,7 @@ from .index import EngramIndex
 from .lint import lint_vault
 from .mcp_server import EngramMCPServer
 from .types import EmbedConfig, Mode
-from .vault import init_vault, write_capture, write_map
+from .vault import init_vault, write_trace, write_atlas
 
 
 def _embed_config_from_args(args: argparse.Namespace) -> EmbedConfig:
@@ -32,17 +32,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--embed-dim", type=int, default=768)
     p.add_argument("--api-key-file", default=None, help="Path to file containing GEMINI_API_KEY")
     p.add_argument("--no-embed", action="store_true", help="Disable semantic embeddings (lexical + graph only)")
-    p.add_argument("--actor", default="agent", help="Default actor name for captures")
+    p.add_argument("--actor", default="agent", help="Default actor name for traces")
 
     sub = p.add_subparsers(dest="cmd", required=True)
 
     p_init = sub.add_parser("init", help="Initialize a vault")
-    p_init.add_argument("--domains", nargs="*", default=["life", "thinking", "projects", "planning"])
+    p_init.add_argument("--domains", nargs="*", default=["life", "reflections", "invest"])
     p_init.add_argument("--no-git", action="store_true")
 
-    p_orient = sub.add_parser("orient", help="Load HORIZON.md, domain summary, and optional MAP.md")
+    p_orient = sub.add_parser("orient", help="Load COMPASS.md, domain summary, and optional ATLAS.md")
     p_orient.add_argument("--domain", default=None)
-    p_orient.add_argument("--include-map", action="store_true")
+    p_orient.add_argument("--include-atlas", action="store_true")
 
     p_digest = sub.add_parser("digest", help="Print a bounded, read-only vault summary")
     p_digest.add_argument("--max-lines", type=int, default=20)
@@ -57,11 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_recall.add_argument("--hops", type=int, default=0)
     p_recall.add_argument("--limit", type=int, default=8)
 
-    p_read = sub.add_parser("read", help="Read a node/model/capture by ID")
+    p_read = sub.add_parser("read", help="Read a memory/lens/trace by ID")
     p_read.add_argument("id")
     p_read.add_argument("--include-history", action="store_true")
 
-    p_cap = sub.add_parser("capture", help="Append an atomic capture to inbox")
+    p_cap = sub.add_parser("capture", help="Append a fresh trace")
     p_cap.add_argument("text")
     p_cap.add_argument("--kind", default="fact")
     p_cap.add_argument("--domain", default=None)
@@ -71,7 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--stakes", default="normal")
     p_cap.add_argument("--force", action="store_true")
 
-    sub.add_parser("build-map", help="Regenerate MAP.md from active docs")
+    sub.add_parser("build-atlas", help="Regenerate ATLAS.md from active memories")
 
     p_re = sub.add_parser("reindex", help="Sync or rebuild disposable SQLite index")
     p_re.add_argument("--rebuild", action="store_true")
@@ -93,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     embed_cfg = _embed_config_from_args(args)
     mode: Mode = args.mode
 
-    if args.cmd in {"init", "build-map", "reindex"} and mode != "rw":
+    if args.cmd in {"init", "build-atlas", "reindex"} and mode != "rw":
         parser.error(f"{args.cmd} requires --mode rw")
     if args.cmd == "check-embed" and args.no_embed:
         parser.error("check-embed requires embeddings to be enabled")
@@ -111,9 +111,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"status": "initialized", "vault": str(vault_path)}, ensure_ascii=False))
         return 0
 
-    if args.cmd == "build-map":
-        write_map(vault_path)
-        print(json.dumps({"status": "updated", "path": str(vault_path / "MAP.md")}, ensure_ascii=False))
+    if args.cmd == "build-atlas":
+        write_atlas(vault_path)
+        print(json.dumps({"status": "updated", "path": str(vault_path / "ATLAS.md")}, ensure_ascii=False))
         return 0
 
     if args.cmd == "reindex":
@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
 
     server = EngramMCPServer(vault_path, mode=mode, embed_config=embed_cfg, default_actor=args.actor)
     if args.cmd == "orient":
-        res = server.orient({"domain": args.domain, "include_map": args.include_map})
+        res = server.orient({"domain": args.domain, "include_atlas": args.include_atlas})
     elif args.cmd == "recall":
         res = server.recall(
             {

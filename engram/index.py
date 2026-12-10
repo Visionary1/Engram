@@ -20,7 +20,7 @@ from threading import Lock
 from pathlib import Path
 
 from .embeddings import EmbeddingError, GeminiEmbedder, dot_product
-from .types import CaptureRecord, DocRecord, EmbedConfig, RecallHit, RecallResult, ScanError, SyncResult
+from .types import TraceRecord, DocRecord, EmbedConfig, RecallHit, RecallResult, ScanError, SyncResult
 from .vault import (
     VaultBoundaryError,
     _file_stamp,
@@ -29,15 +29,15 @@ from .vault import (
     scan_index_files,
     open_vault_dir,
     is_valid_date,
-    scan_captures_with_errors,
-    scan_docs_with_errors,
+    scan_traces_with_errors,
+    scan_memories_with_errors,
     validate_vault_path,
     vault_generation_lock,
 )
 
 TOKEN_RE = re.compile(r"[0-9A-Za-z가-힣_]+")
 COMPACT_SEP_RE = re.compile(r"[^0-9A-Za-z가-힣]+")
-SCHEMA_VERSION = "5"
+SCHEMA_VERSION = "6"
 RRF_K = 40.0
 _FLOAT_ITEMSIZE = array.array("f").itemsize
 
@@ -86,9 +86,9 @@ def _normalize_for_dedup(text: str) -> str:
     return _DEDUP_SENTENCE_PERIOD_RE.sub(r"\1", joined) if _DEDUP_PROSE_RE.fullmatch(joined) else joined
 
 
-def _node_facts_for_dedup(doc: DocRecord):
-    yield doc.summary
-    for line, literal in iter_markdown_lines(doc.active_body):
+def _memory_facts_for_dedup(memory: DocRecord):
+    yield memory.summary
+    for line, literal in iter_markdown_lines(memory.active_body):
         if not literal:
             yield _MARKDOWN_LIST_ITEM_RE.sub("", line, count=1)
 
@@ -96,16 +96,16 @@ def _node_facts_for_dedup(doc: DocRecord):
 @dataclass
 class _DedupFile:
     stamp: str
-    record: DocRecord | CaptureRecord
+    record: DocRecord | TraceRecord
     facts: dict[str, list[str]]
 
     @classmethod
-    def from_record(cls, stamp: str, record: DocRecord | CaptureRecord) -> _DedupFile:
-        if isinstance(record, CaptureRecord):
+    def from_record(cls, stamp: str, record: DocRecord | TraceRecord) -> _DedupFile:
+        if isinstance(record, TraceRecord):
             return cls(stamp, record, {_normalize_for_dedup(record.text): [record.text]})
         facts: dict[str, list[str]] = {}
-        if record.status == "active" and record.scope in {"node", "model"}:
-            for fact in _node_facts_for_dedup(record):
+        if record.status == "active" and record.scope in {"memory", "lens"}:
+            for fact in _memory_facts_for_dedup(record):
                 normalized = _normalize_for_dedup(fact)
                 if normalized:
                     facts.setdefault(normalized, []).append(fact)
@@ -113,8 +113,8 @@ class _DedupFile:
         return cls(stamp, replace(record, active_body="", history_body="", links=()), facts)
 
 
-def _capture_covered_by_inbox(
-    existing: CaptureRecord,
+def _capture_covered_by_fresh(
+    existing: TraceRecord,
     *,
     origin_tier: str,
     kind: str,
@@ -138,8 +138,8 @@ def _capture_covered_by_inbox(
     return True
 
 
-def _capture_covered_by_node(
-    doc: DocRecord,
+def _capture_covered_by_memory(
+    memory: DocRecord,
     *,
     kind: str,
     domain: str | None,
@@ -147,11 +147,11 @@ def _capture_covered_by_node(
     entities: tuple[str, ...],
     fact: str,
 ) -> bool:
-    if kind != "fact" and doc.kind != kind:
+    if kind != "fact" and memory.kind != kind:
         return False
-    if domain is not None and doc.domain != domain:
+    if domain is not None and memory.domain != domain:
         return False
-    if review_by is not None and doc.review_by != review_by:
+    if review_by is not None and memory.review_by != review_by:
         return False
     # Entities may contain any punctuation, including operators. Only whitespace
     # or the ends of the fact prove that a name is a complete literal span.
@@ -172,7 +172,7 @@ CREATE TABLE IF NOT EXISTS file_manifest (
 """
 
 _SEARCH_SCHEMA = """
-CREATE TABLE IF NOT EXISTS docs (
+CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY,
     rel_path TEXT NOT NULL,
     scope TEXT NOT NULL,
@@ -194,7 +194,7 @@ CREATE TABLE IF NOT EXISTS docs (
     source_chat TEXT
 );
 
-CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts_word USING fts5(
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts_word USING fts5(
     id UNINDEXED,
     title,
     aliases,
@@ -204,7 +204,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts_word USING fts5(
     tokenize='unicode61'
 );
 
-CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts_tri USING fts5(
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts_tri USING fts5(
     id UNINDEXED,
     title,
     aliases,
@@ -222,8 +222,8 @@ CREATE TABLE IF NOT EXISTS links (
     PRIMARY KEY (src_id, dst_id)
 );
 
-CREATE TABLE IF NOT EXISTS captures (
-    capture_id TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS traces (
+    trace_id TEXT PRIMARY KEY,
     rel_path TEXT NOT NULL,
     created_at TEXT NOT NULL,
     actor TEXT NOT NULL,
@@ -239,15 +239,15 @@ CREATE TABLE IF NOT EXISTS captures (
     source_chat TEXT
 );
 
-CREATE VIRTUAL TABLE IF NOT EXISTS captures_fts_word USING fts5(
-    capture_id UNINDEXED,
+CREATE VIRTUAL TABLE IF NOT EXISTS traces_fts_word USING fts5(
+    trace_id UNINDEXED,
     text,
     entities,
     tokenize='unicode61'
 );
 
-CREATE VIRTUAL TABLE IF NOT EXISTS captures_fts_tri USING fts5(
-    capture_id UNINDEXED,
+CREATE VIRTUAL TABLE IF NOT EXISTS traces_fts_tri USING fts5(
+    trace_id UNINDEXED,
     text,
     entities,
     compact_text,
@@ -301,17 +301,21 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             current_ver = str(row[0])
     if not conn.in_transaction:
         conn.execute("BEGIN")
-    if "docs" in tables and current_ver != SCHEMA_VERSION:
+    if current_ver != SCHEMA_VERSION and ({"docs", "memories"} & tables):
         # Upgrade derived index tables in place while preserving both embedding caches and query recency.
+        if "schema_meta" in tables:
+            conn.execute("DELETE FROM schema_meta WHERE key='indexed_map_stamp'")
         for tbl in (
+            # Derived tables from pre-v6 indexes. Neither vector cache is derived here.
+            "docs_fts_word", "docs_fts_tri", "captures_fts_word", "captures_fts_tri", "docs", "captures",
             "file_manifest",
-            "docs",
-            "docs_fts_word",
-            "docs_fts_tri",
+            "memories",
+            "memories_fts_word",
+            "memories_fts_tri",
             "links",
-            "captures",
-            "captures_fts_word",
-            "captures_fts_tri",
+            "traces",
+            "traces_fts_word",
+            "traces_fts_tri",
         ):
             conn.execute(f"DROP TABLE IF EXISTS {tbl}")
     # executescript() implicitly commits existing DDL before the source rows are
@@ -718,14 +722,14 @@ def _parse_aliases_json(raw: object) -> tuple[str, ...]:
 
 def _expand_alias_terms(
     query: str,
-    doc_aliases_by_id: dict[str, tuple[str, ...]],
+    memory_aliases_by_id: dict[str, tuple[str, ...]],
 ) -> tuple[str, ...]:
     span_compacts = _query_span_compacts(query)
     if not span_compacts:
         return ()
 
     matched_siblings: list[str] = []
-    for aliases in doc_aliases_by_id.values():
+    for aliases in memory_aliases_by_id.values():
         if len(aliases) < 2:
             continue
         hit = False
@@ -843,10 +847,10 @@ def _idf(rows: int, matches: int) -> float:
 
 
 _FTS_WEIGHTS = {
-    "docs_fts_word": (0, 3, 3, 2, 1, 0.5),
-    "docs_fts_tri": (1,) * 8,
-    "captures_fts_word": (1,) * 3,
-    "captures_fts_tri": (1,) * 4,
+    "memories_fts_word": (0, 3, 3, 2, 1, 0.5),
+    "memories_fts_tri": (1,) * 8,
+    "traces_fts_word": (1,) * 3,
+    "traces_fts_tri": (1,) * 4,
 }
 
 
@@ -866,7 +870,7 @@ def _overlay_matches(conn, table, query, overlay, items, alias, key, filters, pa
     weights = "".join(f", {w / scale}" for w in _FTS_WEIGHTS[table])
     for phrase in re.findall(r'"[^"]*"', query):
         matches = []
-        phrase_docs = 0
+        phrase_memories = 0
         for part in partitions:
             if not part.rows:
                 continue
@@ -885,7 +889,7 @@ def _overlay_matches(conn, table, query, overlay, items, alias, key, filters, pa
                 length = part.live_lengths.get(rowid)
                 if length is None:
                     continue
-                phrase_docs += 1
+                phrase_memories += 1
                 if eligible:
                     # For a single phrase, SQLite returns -idf*2.2*f/(f+K).
                     # Recover f from that score. Our column weights are integers
@@ -893,8 +897,8 @@ def _overlay_matches(conn, table, query, overlay, items, alias, key, filters, pa
                     k = 1.2 * (0.25 + 0.75 * length / local_average)
                     freq = round(2 * scale * (-native) * k / (2.2 * local_idf + native)) / 2
                     matches.append((item_id, freq, length))
-        if phrase_docs:
-            idf = _idf(count, phrase_docs)
+        if phrase_memories:
+            idf = _idf(count, phrase_memories)
             for item_id, freq, length in matches:
                 k = 1.2 * (0.25 + 0.75 * length / average)
                 contribution = idf * ((2.2 * freq) / (freq + k))
@@ -905,10 +909,10 @@ def _overlay_matches(conn, table, query, overlay, items, alias, key, filters, pa
 
 def _fts_matches(conn: sqlite3.Connection, table: str, query: str, *, overlay=False,
                  filters: str = "", params=(), limit: int):
-    items, alias, key = ("docs", "d", "id") if table.startswith("docs_") else ("captures", "c", "capture_id")
+    items, alias, key = ("memories", "d", "id") if table.startswith("memories_") else ("traces", "c", "trace_id")
     if overlay:
         return _overlay_matches(conn, table, query, overlay, items, alias, key, filters, params, limit)
-    weights = "".join(f", {w}" for w in _FTS_WEIGHTS[table]) if table == "docs_fts_word" else ""
+    weights = "".join(f", {w}" for w in _FTS_WEIGHTS[table]) if table == "memories_fts_word" else ""
     return conn.execute(
         f"SELECT f.{key}, bm25({table}{weights}) AS score FROM main.{table} f "
         f"JOIN main.{items} {alias} ON {alias}.{key}=f.{key} "
@@ -929,7 +933,7 @@ def _manifest(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
 
 
 def _record_key(path: str, record_id: str) -> tuple[str, str]:
-    return ("capture" if path.startswith("captures/inbox/") else "doc", record_id)
+    return ("trace" if path.startswith("traces/fresh/") else "memory", record_id)
 
 
 @dataclass
@@ -938,7 +942,7 @@ class _IndexChanges:
     changed: dict[str, str]
     removed: set[str]
     hidden: set[tuple[str, str]]
-    records: list[DocRecord | CaptureRecord]
+    records: list[DocRecord | TraceRecord]
     errors: list[ScanError]
 
     @property
@@ -950,7 +954,7 @@ def _index_changes(vault: Path, previous: dict[str, tuple[str, str]],
                    files: dict[str, str], errors: list[ScanError]) -> _IndexChanges:
     removed = previous.keys() - files.keys()
     changed: dict[str, str] = {}
-    records: dict[str, DocRecord | CaptureRecord] = {}
+    records: dict[str, DocRecord | TraceRecord] = {}
     touched = {_record_key(path, previous[path][1]) for path in removed}
     for path, stamp in files.items():
         old = previous.get(path)
@@ -963,7 +967,7 @@ def _index_changes(vault: Path, previous: dict[str, tuple[str, str]],
             errors.append(error)
             continue
         assert record is not None
-        record_id = record.id if isinstance(record, DocRecord) else record.capture_id
+        record_id = record.id if isinstance(record, DocRecord) else record.trace_id
         changed[path] = record_id
         records[path] = record
         touched.add(_record_key(path, record_id))
@@ -1019,25 +1023,25 @@ class EngramIndex:
     def _sync_info(self, files: dict[str, str], errors: list[ScanError]) -> SyncResult:
         failed = {e.path for e in errors}
         valid = files.keys() - failed
-        captures = sum(path.startswith("captures/inbox/") for path in valid)
+        traces = sum(path.startswith("traces/fresh/") for path in valid)
         return {
-            "docs": len(valid) - captures,
-            "pending_captures": captures,
+            "total_memories": len(valid) - traces,
+            "fresh_traces": traces,
             "embedded_now": 0,
             "embed_model": self.embed_config.model if self.embed_config.enabled else None,
             "embed_error": None,
             "scan_errors": [asdict(error) for error in errors],
         }
 
-    def _map_stamp(self) -> str:
+    def _atlas_stamp(self) -> str:
         try:
-            return _file_stamp((self.vault_path / "MAP.md").lstat())
+            return _file_stamp((self.vault_path / "ATLAS.md").lstat())
         except FileNotFoundError:
             return ""
 
     @staticmethod
-    def _indexed_map_stamp(conn: sqlite3.Connection) -> str | None:
-        row = conn.execute("SELECT value FROM schema_meta WHERE key='indexed_map_stamp'").fetchone()
+    def _indexed_atlas_stamp(conn: sqlite3.Connection) -> str | None:
+        row = conn.execute("SELECT value FROM schema_meta WHERE key='indexed_atlas_stamp'").fetchone()
         return row[0] if row else None
 
     def _clean_sync(self, *, embed_missing: bool):
@@ -1048,8 +1052,8 @@ class EngramIndex:
                 with _database_target(self.vault_path, self.db_path) as (_, entries):
                     if any(entries[s] is not None for s in _DB_SUFFIXES[1:]):
                         return None  # Let the writer retire an idle legacy journal.
-                if self._indexed_map_stamp(conn) != self._map_stamp():
-                    return None  # Publish a fresh MAP stamp with the verified document generation.
+                if self._indexed_atlas_stamp(conn) != self._atlas_stamp():
+                    return None  # Publish a fresh ATLAS stamp with the verified document generation.
                 previous = _manifest(conn)
                 files, errors = scan_index_files(self.vault_path)
                 if errors or len(previous) != len(files) or any(
@@ -1062,21 +1066,21 @@ class EngramIndex:
             return None
 
     def _publish_changes(self, conn: sqlite3.Connection, changes: _IndexChanges) -> None:
-        replacements = {_record_key(r.rel_path, r.id if isinstance(r, DocRecord) else r.capture_id)
+        replacements = {_record_key(r.rel_path, r.id if isinstance(r, DocRecord) else r.trace_id)
                         for r in changes.records}
         for kind, item_id in changes.hidden - replacements:
-            if kind == "doc":
-                for table in ("docs", "docs_fts_word", "docs_fts_tri"):
+            if kind == "memory":
+                for table in ("memories", "memories_fts_word", "memories_fts_tri"):
                     conn.execute(f"DELETE FROM {table} WHERE id=?", (item_id,))
                 conn.execute("DELETE FROM links WHERE src_id=?", (item_id,))
             else:
-                for table in ("captures", "captures_fts_word", "captures_fts_tri"):
-                    conn.execute(f"DELETE FROM {table} WHERE capture_id=?", (item_id,))
+                for table in ("traces", "traces_fts_word", "traces_fts_tri"):
+                    conn.execute(f"DELETE FROM {table} WHERE trace_id=?", (item_id,))
         for record in changes.records:
             if isinstance(record, DocRecord):
-                self._upsert_doc(conn, record)
+                self._upsert_memory(conn, record)
             else:
-                self._upsert_capture(conn, record)
+                self._upsert_trace(conn, record)
         conn.executemany("DELETE FROM file_manifest WHERE rel_path=?", ((p,) for p in changes.removed))
         conn.executemany("INSERT OR REPLACE INTO file_manifest VALUES (?, ?, ?)",
                          ((p, changes.stamps[p], item_id) for p, item_id in changes.changed.items()))
@@ -1091,7 +1095,7 @@ class EngramIndex:
                     full_scan = False
             except (FileNotFoundError, sqlite3.Error):
                 pass  # A new index or schema upgrade must read all source files.
-        map_stamp = self._map_stamp()
+        atlas_stamp = self._atlas_stamp()
         files, errors = scan_index_files(self.vault_path)
         changes = _index_changes(self.vault_path, previous, files, errors)
         info = self._sync_info(files, changes.errors)
@@ -1101,19 +1105,28 @@ class EngramIndex:
             if full_scan and not force_rebuild:
                 # A WAL can hide a newer manifest from an immutable probe. Once
                 # all files parsed successfully, replace all derived rows together.
-                for table in ("file_manifest", "docs", "docs_fts_word", "docs_fts_tri", "links",
-                              "captures", "captures_fts_word", "captures_fts_tri"):
+                for table in ("file_manifest", "memories", "memories_fts_word", "memories_fts_tri", "links",
+                              "traces", "traces_fts_word", "traces_fts_tri"):
                     conn.execute(f"DELETE FROM {table}")
             self._publish_changes(conn, changes)
-            conn.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('indexed_map_stamp', ?)",
-                         (map_stamp,))
+            conn.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('indexed_atlas_stamp', ?)",
+                         (atlas_stamp,))
             if force_rebuild:
-                hashes = {row[0] for row in conn.execute(
-                    "SELECT content_hash FROM docs WHERE no_embed=0 UNION SELECT content_hash FROM captures"
-                )}
-                conn.executemany("INSERT INTO embedding_cache VALUES (?, ?, ?, ?)", _reusable_embeddings(old, hashes))
-                conn.executemany("INSERT INTO query_embedding_cache VALUES (?, ?, ?, ?, ?)",
-                                 _reusable_query_embeddings(old))
+                old_version = next(_old_cache_rows(old, "SELECT value FROM schema_meta WHERE key='schema_version'"), None)
+                if old_version is not None and old_version[0] == "5":
+                    # The layout changes document IDs, not the vector cache schemas.
+                    # Preserve every row and its LRU order, just as an in-place upgrade does.
+                    vectors = old.execute("SELECT content_hash, model, dim, vec FROM embedding_cache ORDER BY rowid")
+                    queries = old.execute("SELECT query_hash, model, dim, vec, last_used "
+                                          "FROM query_embedding_cache ORDER BY rowid")
+                else:
+                    hashes = {row[0] for row in conn.execute(
+                        "SELECT content_hash FROM memories WHERE no_embed=0 UNION SELECT content_hash FROM traces"
+                    )}
+                    vectors = _reusable_embeddings(old, hashes)
+                    queries = _reusable_query_embeddings(old)
+                conn.executemany("INSERT INTO embedding_cache VALUES (?, ?, ?, ?)", vectors)
+                conn.executemany("INSERT INTO query_embedding_cache VALUES (?, ?, ?, ?, ?)", queries)
             return info, self._collect_missing_embeddings(conn) if embed_missing else []
 
     def sync(self, *, force_rebuild: bool = False, embed_missing: bool = False) -> SyncResult:
@@ -1159,12 +1172,12 @@ class EngramIndex:
         info.update(embedded_now=embedded_now, embed_error=embed_error)
         return info
 
-    def _upsert_doc(self, conn: sqlite3.Connection, d: DocRecord) -> None:
+    def _upsert_memory(self, conn: sqlite3.Connection, d: DocRecord) -> None:
         aliases_str = " ".join(d.aliases)
         compact_active = _compact_lines(f"{d.title}\n{aliases_str}\n{d.summary}\n{d.active_body}")
         conn.execute(
             """
-            INSERT OR REPLACE INTO docs
+            INSERT OR REPLACE INTO memories
             (id, rel_path, scope, domain, kind, title, aliases_json, no_embed, summary, updated, review_by,
              status, superseded_by, source_ref, active_body, history_body, content_hash, mtime_ns, source_chat)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1191,15 +1204,15 @@ class EngramIndex:
                 d.source_chat,
             ),
         )
-        conn.execute("DELETE FROM docs_fts_word WHERE id = ?", (d.id,))
-        conn.execute("DELETE FROM docs_fts_tri WHERE id = ?", (d.id,))
+        conn.execute("DELETE FROM memories_fts_word WHERE id = ?", (d.id,))
+        conn.execute("DELETE FROM memories_fts_tri WHERE id = ?", (d.id,))
         fields = tuple(map(_nfc, (d.title, aliases_str, d.summary, d.active_body, d.history_body)))
         conn.execute(
-            "INSERT INTO docs_fts_word (id, title, aliases, summary, active_body, history_body) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO memories_fts_word (id, title, aliases, summary, active_body, history_body) VALUES (?, ?, ?, ?, ?, ?)",
             (d.id, *fields),
         )
         conn.execute(
-            "INSERT INTO docs_fts_tri (id, title, aliases, summary, active_body, history_body, compact_text, history_compact) "
+            "INSERT INTO memories_fts_tri (id, title, aliases, summary, active_body, history_body, compact_text, history_compact) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (d.id, *fields, compact_active, _compact_lines(d.history_body)),
         )
@@ -1207,18 +1220,18 @@ class EngramIndex:
         for dst in d.links:
             conn.execute("INSERT OR IGNORE INTO links (src_id, dst_id) VALUES (?, ?)", (d.id, dst))
 
-    def _upsert_capture(self, conn: sqlite3.Connection, c: CaptureRecord) -> None:
+    def _upsert_trace(self, conn: sqlite3.Connection, c: TraceRecord) -> None:
         entities_str = " ".join(c.entities)
         compact_cap = _compact_lines(f"{c.text}\n{entities_str}")
         conn.execute(
             """
-            INSERT OR REPLACE INTO captures
-            (capture_id, rel_path, created_at, actor, origin_tier, kind, domain, stakes,
+            INSERT OR REPLACE INTO traces
+            (trace_id, rel_path, created_at, actor, origin_tier, kind, domain, stakes,
              review_by, entities_json, text, content_hash, mtime_ns, source_chat)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                c.capture_id,
+                c.trace_id,
                 c.rel_path,
                 c.created_at,
                 c.actor,
@@ -1234,15 +1247,15 @@ class EngramIndex:
                 c.source_chat,
             ),
         )
-        conn.execute("DELETE FROM captures_fts_word WHERE capture_id = ?", (c.capture_id,))
-        conn.execute("DELETE FROM captures_fts_tri WHERE capture_id = ?", (c.capture_id,))
+        conn.execute("DELETE FROM traces_fts_word WHERE trace_id = ?", (c.trace_id,))
+        conn.execute("DELETE FROM traces_fts_tri WHERE trace_id = ?", (c.trace_id,))
         conn.execute(
-            "INSERT INTO captures_fts_word (capture_id, text, entities) VALUES (?, ?, ?)",
-            (c.capture_id, _nfc(c.text), _nfc(entities_str)),
+            "INSERT INTO traces_fts_word (trace_id, text, entities) VALUES (?, ?, ?)",
+            (c.trace_id, _nfc(c.text), _nfc(entities_str)),
         )
         conn.execute(
-            "INSERT INTO captures_fts_tri (capture_id, text, entities, compact_text) VALUES (?, ?, ?, ?)",
-            (c.capture_id, _nfc(c.text), _nfc(entities_str), compact_cap),
+            "INSERT INTO traces_fts_tri (trace_id, text, entities, compact_text) VALUES (?, ?, ?, ?)",
+            (c.trace_id, _nfc(c.text), _nfc(entities_str), compact_cap),
         )
 
     def _collect_missing_embeddings(self, conn: sqlite3.Connection) -> list[tuple[str, str]]:
@@ -1251,7 +1264,7 @@ class EngramIndex:
         params = (self.embed_config.model, self.embed_config.dim)
         pending: dict[str, str] = {}
         for row in conn.execute(
-            "SELECT d.content_hash, title, aliases_json, summary, active_body FROM docs d "
+            "SELECT d.content_hash, title, aliases_json, summary, active_body FROM memories d "
             "WHERE no_embed=0 AND NOT EXISTS (SELECT 1 FROM embedding_cache e "
             "WHERE e.content_hash=d.content_hash AND model=? AND dim=?)", params,
         ):
@@ -1262,7 +1275,7 @@ class EngramIndex:
             parts.extend((row["summary"], row["active_body"]))
             pending.setdefault(row["content_hash"], "\n".join(parts))
         for row in conn.execute(
-            "SELECT c.content_hash, text, entities_json FROM captures c "
+            "SELECT c.content_hash, text, entities_json FROM traces c "
             "WHERE NOT EXISTS (SELECT 1 FROM embedding_cache e "
             "WHERE e.content_hash=c.content_hash AND model=? AND dim=?)", params,
         ):
@@ -1375,8 +1388,8 @@ class EngramIndex:
         """Overlay changed files on an open, locked connection without touching disk."""
         previous = _manifest(conn)
         if documents_only:
-            previous = {path: value for path, value in previous.items() if not path.startswith("captures/inbox/")}
-            files, errors = scan_index_files(self.vault_path, include_captures=False)
+            previous = {path: value for path, value in previous.items() if not path.startswith("traces/fresh/")}
+            files, errors = scan_index_files(self.vault_path, include_traces=False)
         else:
             files, errors = scan_index_files(self.vault_path)
         changes = _index_changes(self.vault_path, previous, files, errors)
@@ -1392,10 +1405,10 @@ class EngramIndex:
         conn.executescript(_SEARCH_SCHEMA.replace("IF NOT EXISTS ", "IF NOT EXISTS temp."))
         for record in changes.records:
             if isinstance(record, DocRecord):
-                self._upsert_doc(conn, record)
+                self._upsert_memory(conn, record)
             else:
-                self._upsert_capture(conn, record)
-        for table, kind, key in (("docs", "doc", "id"), ("captures", "capture", "capture_id")):
+                self._upsert_trace(conn, record)
+        for table, kind, key in (("memories", "memory", "id"), ("traces", "trace", "trace_id")):
             conn.execute(f"ALTER TABLE temp.{table} RENAME TO changed_{table}")
             conn.execute(f"CREATE TEMP TABLE hidden_{table}(id TEXT PRIMARY KEY)")
             conn.executemany(f"INSERT INTO temp.hidden_{table} VALUES (?)",
@@ -1407,24 +1420,24 @@ class EngramIndex:
             )
         conn.execute("ALTER TABLE temp.links RENAME TO changed_links")
         conn.execute("CREATE TEMP VIEW links AS SELECT * FROM main.links "
-                     "WHERE src_id NOT IN (SELECT id FROM temp.hidden_docs) "
+                     "WHERE src_id NOT IN (SELECT id FROM temp.hidden_memories) "
                      "UNION ALL SELECT * FROM temp.changed_links")
 
     @contextlib.contextmanager
     def _in_memory_snapshot(self):
         with vault_generation_lock(self.vault_path):
-            docs, doc_errors = scan_docs_with_errors(self.vault_path)
-            captures, cap_errors = scan_captures_with_errors(self.vault_path)
+            memories, memory_errors = scan_memories_with_errors(self.vault_path)
+            traces, cap_errors = scan_traces_with_errors(self.vault_path)
         with contextlib.closing(sqlite3.connect(":memory:")) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA temp_store=MEMORY")
             with conn:
                 _ensure_schema(conn)
-                for d in docs:
-                    self._upsert_doc(conn, d)
-                for c in captures:
-                    self._upsert_capture(conn, c)
-            yield conn, (*doc_errors, *cap_errors)
+                for d in memories:
+                    self._upsert_memory(conn, d)
+                for c in traces:
+                    self._upsert_trace(conn, c)
+            yield conn, (*memory_errors, *cap_errors)
 
     def _execute_recall_query(
         self,
@@ -1445,20 +1458,20 @@ class EngramIndex:
         inline_bodies: bool = False,
     ) -> RecallResult:
         today = dt.date.today().isoformat()
-        total_docs = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
-        pending_caps = conn.execute("SELECT COUNT(*) FROM captures").fetchone()[0]
+        total_memories = conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+        fresh_trace_count = conn.execute("SELECT COUNT(*) FROM traces").fetchone()[0]
 
-        all_doc_rows = {row["id"]: row for row in conn.execute("SELECT * FROM docs")}
-        doc_rows = {
-            doc_id: row
-            for doc_id, row in all_doc_rows.items()
+        all_memory_rows = {row["id"]: row for row in conn.execute("SELECT * FROM memories")}
+        memory_rows = {
+            memory_id: row
+            for memory_id, row in all_memory_rows.items()
             if (include_history or row["status"] == "active")
             and (not domain or row["domain"] == domain)
             and (not kind or row["kind"] == kind)
         }
         cap_rows = {
-            row["capture_id"]: row
-            for row in conn.execute("SELECT * FROM captures")
+            row["trace_id"]: row
+            for row in conn.execute("SELECT * FROM traces")
             if (not domain or row["domain"] == domain)
             and (not kind or row["kind"] == kind)
         }
@@ -1475,17 +1488,17 @@ class EngramIndex:
             scores[key] = scores.get(key, 0.0) + value
             signals.setdefault(key, {})[name] = round(value, 5)
 
-        doc_filters: list[str] = []
-        doc_filter_params: list[object] = []
+        memory_filters: list[str] = []
+        memory_filter_params: list[object] = []
         if not include_history:
-            doc_filters.append("d.status = 'active'")
+            memory_filters.append("d.status = 'active'")
         if domain:
-            doc_filters.append("d.domain = ?")
-            doc_filter_params.append(domain)
+            memory_filters.append("d.domain = ?")
+            memory_filter_params.append(domain)
         if kind:
-            doc_filters.append("d.kind = ?")
-            doc_filter_params.append(kind)
-        doc_filter_sql = (" AND " + " AND ".join(doc_filters)) if doc_filters else ""
+            memory_filters.append("d.kind = ?")
+            memory_filter_params.append(kind)
+        memory_filter_sql = (" AND " + " AND ".join(memory_filters)) if memory_filters else ""
 
         cap_filters: list[str] = []
         cap_filter_params: list[object] = []
@@ -1498,17 +1511,17 @@ class EngramIndex:
         cap_filter_sql = (" AND " + " AND ".join(cap_filters)) if cap_filters else ""
 
         cols = None if include_history else "{title aliases summary active_body}"
-        doc_aliases_by_id = {
-            doc_id: _parse_aliases_json(row["aliases_json"])
-            for doc_id, row in all_doc_rows.items()
+        memory_aliases_by_id = {
+            memory_id: _parse_aliases_json(row["aliases_json"])
+            for memory_id, row in all_memory_rows.items()
             if include_history or row["status"] == "active"
         }
-        expanded_terms = _expand_alias_terms(query, doc_aliases_by_id)
+        expanded_terms = _expand_alias_terms(query, memory_aliases_by_id)
         snippet_terms = tuple(dict.fromkeys(
             token for term in (query, *expanded_terms) for token in TOKEN_RE.findall(_nfc(term).lower())
         ))
 
-        def run_doc_fts(
+        def run_memory_fts(
             q_text: str,
             *,
             prefix: str,
@@ -1520,20 +1533,20 @@ class EngramIndex:
             tq = _fts_tri_query(q_text, cols)
             cq = _fts_compact_query(q_text, history=include_history)
             if wq:
-                rows = _fts_matches(conn, "docs_fts_word", wq, overlay=overlay,
-                                    filters=doc_filter_sql, params=doc_filter_params, limit=40)
+                rows = _fts_matches(conn, "memories_fts_word", wq, overlay=overlay,
+                                    filters=memory_filter_sql, params=memory_filter_params, limit=40)
                 for rank, row in enumerate(rows, start=1):
-                    add_signal(("doc", row["id"]), f"{prefix}word", w_word / (RRF_K + rank))
+                    add_signal(("memory", row["id"]), f"{prefix}word", w_word / (RRF_K + rank))
             if tq:
-                rows = _fts_matches(conn, "docs_fts_tri", tq, overlay=overlay,
-                                    filters=doc_filter_sql, params=doc_filter_params, limit=40)
+                rows = _fts_matches(conn, "memories_fts_tri", tq, overlay=overlay,
+                                    filters=memory_filter_sql, params=memory_filter_params, limit=40)
                 for rank, row in enumerate(rows, start=1):
-                    add_signal(("doc", row["id"]), f"{prefix}tri", w_tri / (RRF_K + rank))
+                    add_signal(("memory", row["id"]), f"{prefix}tri", w_tri / (RRF_K + rank))
             if cq:
-                rows = _fts_matches(conn, "docs_fts_tri", cq, overlay=overlay,
-                                    filters=doc_filter_sql, params=doc_filter_params, limit=40)
+                rows = _fts_matches(conn, "memories_fts_tri", cq, overlay=overlay,
+                                    filters=memory_filter_sql, params=memory_filter_params, limit=40)
                 for rank, row in enumerate(rows, start=1):
-                    add_signal(("doc", row["id"]), f"{prefix}compact", w_compact / (RRF_K + rank))
+                    add_signal(("memory", row["id"]), f"{prefix}compact", w_compact / (RRF_K + rank))
 
         def run_cap_fts(
             q_text: str,
@@ -1547,27 +1560,27 @@ class EngramIndex:
             ctq = _fts_tri_query(q_text, "{text entities}")
             ccq = _fts_compact_query(q_text)
             if cwq:
-                rows = _fts_matches(conn, "captures_fts_word", cwq, overlay=overlay,
+                rows = _fts_matches(conn, "traces_fts_word", cwq, overlay=overlay,
                                     filters=cap_filter_sql, params=cap_filter_params, limit=20)
                 for rank, row in enumerate(rows, start=1):
-                    add_signal(("capture", row["capture_id"]), f"{prefix}word", w_word / (RRF_K + rank))
+                    add_signal(("trace", row["trace_id"]), f"{prefix}word", w_word / (RRF_K + rank))
             if ctq:
-                rows = _fts_matches(conn, "captures_fts_tri", ctq, overlay=overlay,
+                rows = _fts_matches(conn, "traces_fts_tri", ctq, overlay=overlay,
                                     filters=cap_filter_sql, params=cap_filter_params, limit=20)
                 for rank, row in enumerate(rows, start=1):
-                    add_signal(("capture", row["capture_id"]), f"{prefix}tri", w_tri / (RRF_K + rank))
+                    add_signal(("trace", row["trace_id"]), f"{prefix}tri", w_tri / (RRF_K + rank))
             if ccq:
-                rows = _fts_matches(conn, "captures_fts_tri", ccq, overlay=overlay,
+                rows = _fts_matches(conn, "traces_fts_tri", ccq, overlay=overlay,
                                     filters=cap_filter_sql, params=cap_filter_params, limit=20)
                 for rank, row in enumerate(rows, start=1):
-                    add_signal(("capture", row["capture_id"]), f"{prefix}compact", w_compact / (RRF_K + rank))
+                    add_signal(("trace", row["trace_id"]), f"{prefix}compact", w_compact / (RRF_K + rank))
 
-        run_doc_fts(query, prefix="fts_", w_word=1.0, w_tri=0.85, w_compact=0.65)
+        run_memory_fts(query, prefix="fts_", w_word=1.0, w_tri=0.85, w_compact=0.65)
         run_cap_fts(query, prefix="fts_", w_word=1.0, w_tri=0.85, w_compact=0.65)
         if expanded_terms:
-            alias_doc_cols = "{title summary active_body history_body}" if include_history else "{title summary active_body}"
-            alias_word_q = _fts_phrase_word_query(expanded_terms, alias_doc_cols)
-            alias_tri_q = _fts_phrase_tri_query(expanded_terms, alias_doc_cols)
+            alias_memory_cols = "{title summary active_body history_body}" if include_history else "{title summary active_body}"
+            alias_word_q = _fts_phrase_word_query(expanded_terms, alias_memory_cols)
+            alias_tri_q = _fts_phrase_tri_query(expanded_terms, alias_memory_cols)
             alias_compact_q = _fts_compact_terms_query(expanded_terms)
             alias_best: dict[tuple[str, str], float] = {}
 
@@ -1576,38 +1589,38 @@ class EngramIndex:
                     alias_best[key] = value
 
             if alias_word_q:
-                rows = _fts_matches(conn, "docs_fts_word", alias_word_q, overlay=overlay,
-                                    filters=doc_filter_sql, params=doc_filter_params, limit=40)
+                rows = _fts_matches(conn, "memories_fts_word", alias_word_q, overlay=overlay,
+                                    filters=memory_filter_sql, params=memory_filter_params, limit=40)
                 for rank, row in enumerate(rows, start=1):
-                    record_alias_best(("doc", row["id"]), 0.85 / (RRF_K + rank))
+                    record_alias_best(("memory", row["id"]), 0.85 / (RRF_K + rank))
             if alias_tri_q:
-                rows = _fts_matches(conn, "docs_fts_tri", alias_tri_q, overlay=overlay,
-                                    filters=doc_filter_sql, params=doc_filter_params, limit=40)
+                rows = _fts_matches(conn, "memories_fts_tri", alias_tri_q, overlay=overlay,
+                                    filters=memory_filter_sql, params=memory_filter_params, limit=40)
                 for rank, row in enumerate(rows, start=1):
-                    record_alias_best(("doc", row["id"]), 0.75 / (RRF_K + rank))
+                    record_alias_best(("memory", row["id"]), 0.75 / (RRF_K + rank))
             if alias_compact_q:
-                rows = _fts_matches(conn, "docs_fts_tri", _fts_compact_terms_query(expanded_terms, history=include_history), overlay=overlay,
-                                    filters=doc_filter_sql, params=doc_filter_params, limit=40)
+                rows = _fts_matches(conn, "memories_fts_tri", _fts_compact_terms_query(expanded_terms, history=include_history), overlay=overlay,
+                                    filters=memory_filter_sql, params=memory_filter_params, limit=40)
                 for rank, row in enumerate(rows, start=1):
-                    record_alias_best(("doc", row["id"]), 0.65 / (RRF_K + rank))
+                    record_alias_best(("memory", row["id"]), 0.65 / (RRF_K + rank))
 
             cap_alias_word_q = _fts_phrase_word_query(expanded_terms)
             cap_alias_tri_q = _fts_phrase_tri_query(expanded_terms, "{text entities}")
             if cap_alias_word_q:
-                rows = _fts_matches(conn, "captures_fts_word", cap_alias_word_q, overlay=overlay,
+                rows = _fts_matches(conn, "traces_fts_word", cap_alias_word_q, overlay=overlay,
                                     filters=cap_filter_sql, params=cap_filter_params, limit=20)
                 for rank, row in enumerate(rows, start=1):
-                    record_alias_best(("capture", row["capture_id"]), 0.85 / (RRF_K + rank))
+                    record_alias_best(("trace", row["trace_id"]), 0.85 / (RRF_K + rank))
             if cap_alias_tri_q:
-                rows = _fts_matches(conn, "captures_fts_tri", cap_alias_tri_q, overlay=overlay,
+                rows = _fts_matches(conn, "traces_fts_tri", cap_alias_tri_q, overlay=overlay,
                                     filters=cap_filter_sql, params=cap_filter_params, limit=20)
                 for rank, row in enumerate(rows, start=1):
-                    record_alias_best(("capture", row["capture_id"]), 0.75 / (RRF_K + rank))
+                    record_alias_best(("trace", row["trace_id"]), 0.75 / (RRF_K + rank))
             if alias_compact_q:
-                rows = _fts_matches(conn, "captures_fts_tri", alias_compact_q, overlay=overlay,
+                rows = _fts_matches(conn, "traces_fts_tri", alias_compact_q, overlay=overlay,
                                     filters=cap_filter_sql, params=cap_filter_params, limit=20)
                 for rank, row in enumerate(rows, start=1):
-                    record_alias_best(("capture", row["capture_id"]), 0.65 / (RRF_K + rank))
+                    record_alias_best(("trace", row["trace_id"]), 0.65 / (RRF_K + rank))
 
             for key, bridge_val in alias_best.items():
                 sig = signals.get(key, {})
@@ -1621,73 +1634,73 @@ class EngramIndex:
 
         q_raw_low = query.strip().lower()
         q_compact = _compact_key(query)
-        for doc_id, row in doc_rows.items():
+        for memory_id, row in memory_rows.items():
             title_compact = _compact_key(row["title"])
-            doc_id_compact = _compact_key(doc_id)
+            memory_id_compact = _compact_key(memory_id)
             alias_compacts = {
                 _compact_key(a)
-                for a in doc_aliases_by_id.get(doc_id, ())
+                for a in memory_aliases_by_id.get(memory_id, ())
                 if _compact_key(a)
             }
-            if q_raw_low == doc_id.lower() or (
+            if q_raw_low == memory_id.lower() or (
                 q_compact
-                and (q_compact == title_compact or q_compact == doc_id_compact or q_compact in alias_compacts)
+                and (q_compact == title_compact or q_compact == memory_id_compact or q_compact in alias_compacts)
             ):
-                add_signal(("doc", doc_id), "exact_match", 0.15)
+                add_signal(("memory", memory_id), "exact_match", 0.15)
             elif len(q_compact) >= 3 and (
                 q_compact in title_compact or any(q_compact in ac for ac in alias_compacts)
             ):
-                add_signal(("doc", doc_id), "title_match", 0.025)
+                add_signal(("memory", memory_id), "title_match", 0.025)
 
         if len(q_compact) >= 6:
             for cap_id, row in cap_rows.items():
                 if q_compact in _compact_key(row["text"]):
-                    add_signal(("capture", cap_id), "direct_text", 0.025)
+                    add_signal(("trace", cap_id), "direct_text", 0.025)
 
         if q_vec is not None and vec_map:
             sem_ranked: list[tuple[float, tuple[str, str]]] = []
-            for doc_id, row in doc_rows.items():
+            for memory_id, row in memory_rows.items():
                 if row["no_embed"]:
                     continue
                 v = vec_map.get(row["content_hash"])
                 if v is not None and len(v) == len(q_vec):
                     sim = dot_product(q_vec, v)
                     if sim >= 0.25:
-                        sem_ranked.append((sim, ("doc", doc_id)))
+                        sem_ranked.append((sim, ("memory", memory_id)))
             for cap_id, row in cap_rows.items():
                 v = vec_map.get(row["content_hash"])
                 if v is not None and len(v) == len(q_vec):
                     sim = dot_product(q_vec, v)
                     if sim >= 0.25:
-                        sem_ranked.append((sim, ("capture", cap_id)))
+                        sem_ranked.append((sim, ("trace", cap_id)))
             sem_ranked.sort(key=lambda item: item[0], reverse=True)
             for rank, (sim, key) in enumerate(sem_ranked[:40], start=1):
                 add_signal(key, "semantic", 1.35 / (RRF_K + rank))
                 signals[key]["cosine"] = round(sim, 4)
 
-        def doc_multiplier(row: sqlite3.Row) -> float:
+        def memory_multiplier(row: sqlite3.Row) -> float:
             if row["status"] != "active":
                 return 0.70
             if is_valid_date(row["review_by"]) and row["review_by"] < today:
                 return 0.90
             return 1.0
 
-        direct_doc_scores = sorted(
+        direct_memory_scores = sorted(
             (
-                (item_id, sc * doc_multiplier(all_doc_rows[item_id]))
+                (item_id, sc * memory_multiplier(all_memory_rows[item_id]))
                 for (stype, item_id), sc in scores.items()
-                if stype == "doc"
+                if stype == "memory"
             ),
             key=lambda kv: kv[1],
             reverse=True,
         )
-        seed_docs = [item_id for item_id, _ in direct_doc_scores[:5]]
-        min_seed_score = direct_doc_scores[min(4, len(direct_doc_scores) - 1)][1] if direct_doc_scores else 0.0
+        seed_memories = [item_id for item_id, _ in direct_memory_scores[:5]]
+        min_seed_score = direct_memory_scores[min(4, len(direct_memory_scores) - 1)][1] if direct_memory_scores else 0.0
 
         via_graph_ids: set[str] = set()
-        if hops > 0 and seed_docs and min_seed_score > 0.0:
-            frontier = set(seed_docs)
-            visited = set(seed_docs)
+        if hops > 0 and seed_memories and min_seed_score > 0.0:
+            frontier = set(seed_memories)
+            visited = set(seed_memories)
             seed_cap = max(0.0, min_seed_score - 1e-4)
             for hop in range(1, hops + 1):
                 next_frontier: set[str] = set()
@@ -1697,33 +1710,33 @@ class EngramIndex:
                     for nbr in adj.get(src, ()):
                         if nbr in visited:
                             continue
-                        if nbr not in doc_rows:
+                        if nbr not in memory_rows:
                             continue
                         visited.add(nbr)
                         next_frontier.add(nbr)
-                        nbr_mult = doc_multiplier(all_doc_rows[nbr])
-                        cur_eff = scores.get(("doc", nbr), 0.0) * nbr_mult
-                        if ("doc", nbr) not in scores:
+                        nbr_mult = memory_multiplier(all_memory_rows[nbr])
+                        cur_eff = scores.get(("memory", nbr), 0.0) * nbr_mult
+                        if ("memory", nbr) not in scores:
                             via_graph_ids.add(nbr)
                             eff_bonus = min(raw_bonus, pure_graph_cap / nbr_mult)
                         else:
                             eff_bonus = min(raw_bonus, max(0.0, (seed_cap - cur_eff) / nbr_mult))
                         if eff_bonus > 0.0:
-                            add_signal(("doc", nbr), f"graph_hop{hop}", eff_bonus)
+                            add_signal(("memory", nbr), f"graph_hop{hop}", eff_bonus)
                 frontier = next_frontier
 
         hits: list[RecallHit] = []
         for (stype, item_id), raw_score in scores.items():
-            if stype == "doc":
-                row = all_doc_rows[item_id]
-                final_score = round(raw_score * doc_multiplier(row), 6)
+            if stype == "memory":
+                row = all_memory_rows[item_id]
+                final_score = round(raw_score * memory_multiplier(row), 6)
                 basis = row["active_body"]
                 if include_history and row["history_body"]:
                     basis = f"{basis}\n{row['history_body']}"
                 hits.append(
                     RecallHit(
                         id=item_id,
-                        source_type="doc",
+                        source_type="memory",
                         title=row["title"],
                         summary=row["summary"],
                         domain=row["domain"],
@@ -1745,12 +1758,12 @@ class EngramIndex:
                 hits.append(
                     RecallHit(
                         id=item_id,
-                        source_type="capture",
-                        title=f"[pending capture | {row['actor']}]",
+                        source_type="trace",
+                        title=f"[fresh trace | {row['actor']}]",
                         summary=row["text"][:120],
-                        domain=row["domain"] or "inbox",
+                        domain=row["domain"] or "fresh",
                         kind=row["kind"],
-                        status="pending",
+                        status="fresh",
                         updated=row["created_at"][:10],
                         review_by=row["review_by"],
                         source_chat=row["source_chat"],
@@ -1766,10 +1779,10 @@ class EngramIndex:
         bodies = []
         if inline_bodies:
             for hit in hits[:min(limit, 3)]:
-                if hit.source_type == "capture":
+                if hit.source_type == "trace":
                     bodies.append(cap_rows[hit.id]["text"])
                     continue
-                row = doc_rows[hit.id]
+                row = memory_rows[hit.id]
                 body = row["active_body"]
                 if include_history and row["history_body"]:
                     body = (body + "\n\n" + row["history_body"]).strip()
@@ -1779,8 +1792,8 @@ class EngramIndex:
             search_mode=search_mode,  # type: ignore[arg-type]
             embed_model=self.embed_config.model if self.embed_config.enabled else None,
             embed_error=embed_error,
-            total_docs=total_docs,
-            pending_captures=pending_caps,
+            total_memories=total_memories,
+            fresh_traces=fresh_trace_count,
             hits=tuple(hits[:limit]),
             inline_bodies=tuple(bodies),
             inline_search_terms=snippet_terms if inline_bodies else (),
@@ -1850,7 +1863,7 @@ class EngramIndex:
         with self._in_memory_snapshot() as (conn, current_errors):
             return search(conn, vec_map=vectors, errors=tuple(dict.fromkeys((*scan_errors, *current_errors))))
 
-    def find_related_docs(
+    def find_related_memories(
         self,
         text: str,
         *,
@@ -1862,11 +1875,11 @@ class EngramIndex:
             return []
         try:
             with self._readonly_snapshot(immutable=self.read_only) as (conn, overlay):
-                doc_rows = {
+                memory_rows = {
                     row["id"]: row
-                    for row in conn.execute("SELECT id, title, summary, domain, kind, content_hash, no_embed FROM docs WHERE status = 'active'")
+                    for row in conn.execute("SELECT id, title, summary, domain, kind, content_hash, no_embed FROM memories WHERE status = 'active'")
                 }
-                if not doc_rows:
+                if not memory_rows:
                     return []
 
                 scores: dict[str, float] = {}
@@ -1877,9 +1890,9 @@ class EngramIndex:
                 tri_q = _fts_tri_query(text, cols)
                 compact_q = _fts_compact_query(text)
                 for table, query, weight in (
-                    ("docs_fts_word", word_q, 1.0),
-                    ("docs_fts_tri", tri_q, 0.85),
-                    ("docs_fts_tri", compact_q, 0.65),
+                    ("memories_fts_word", word_q, 1.0),
+                    ("memories_fts_tri", tri_q, 0.85),
+                    ("memories_fts_tri", compact_q, 0.65),
                 ):
                     if query:
                         rows = _fts_matches(conn, table, query, overlay=overlay,
@@ -1896,32 +1909,32 @@ class EngramIndex:
                     if q_vec is not None:
                         vec_map = self._load_vec_map_from_conn(conn)
                         sem_ranked: list[tuple[float, str]] = []
-                        for doc_id, row in doc_rows.items():
+                        for memory_id, row in memory_rows.items():
                             if row["no_embed"]:
                                 continue
                             v = vec_map.get(row["content_hash"])
                             if v is not None and len(v) == len(q_vec):
                                 sim = dot_product(q_vec, v)
                                 if sim >= min_cosine:
-                                    sem_ranked.append((sim, doc_id))
+                                    sem_ranked.append((sim, memory_id))
                         sem_ranked.sort(key=lambda item: item[0], reverse=True)
-                        for rank, (sim, doc_id) in enumerate(sem_ranked[:10], start=1):
-                            scores[doc_id] = scores.get(doc_id, 0.0) + 1.35 / (RRF_K + rank)
-                            cosines[doc_id] = round(sim, 4)
+                        for rank, (sim, memory_id) in enumerate(sem_ranked[:10], start=1):
+                            scores[memory_id] = scores.get(memory_id, 0.0) + 1.35 / (RRF_K + rank)
+                            cosines[memory_id] = round(sim, 4)
 
-                ranked_ids = sorted(scores, key=lambda doc_id: scores[doc_id], reverse=True)[:limit]
+                ranked_ids = sorted(scores, key=lambda memory_id: scores[memory_id], reverse=True)[:limit]
                 out: list[dict[str, object]] = []
-                for doc_id in ranked_ids:
-                    row = doc_rows[doc_id]
+                for memory_id in ranked_ids:
+                    row = memory_rows[memory_id]
                     item: dict[str, object] = {
-                        "id": doc_id,
+                        "id": memory_id,
                         "title": row["title"],
                         "summary": row["summary"],
                         "domain": row["domain"],
                         "kind": row["kind"],
                     }
-                    if doc_id in cosines:
-                        item["cosine"] = cosines[doc_id]
+                    if memory_id in cosines:
+                        item["cosine"] = cosines[memory_id]
                     out.append(item)
                 return out
         except (OSError, PermissionError, sqlite3.Error):
@@ -1939,7 +1952,7 @@ class EngramIndex:
         entities: tuple[str, ...] = (),
         source_chat: str | None = None,
     ) -> dict[str, object] | None:
-        """Exact-only duplicate check (0 API calls). Never suppresses semantic-only matches or high-stakes captures."""
+        """Exact-only duplicate check (0 API calls). Never suppresses semantic-only matches or high-stakes traces."""
         if stakes == "high":
             return None
 
@@ -1962,43 +1975,43 @@ class EngramIndex:
                 current[path] = entry
             self._dedup_files = current
 
-        # Inbox coverage has precedence over nodes regardless of traversal order.
+        # Fresh coverage has precedence over memories regardless of traversal order.
         # Only fresh records participate, including source files sharing an ID.
         matches = [entry for entry in current.values()
                    if norm_new in entry.facts and (source_chat is None or source_chat == entry.record.source_chat)]
         for entry in matches:
             cap = entry.record
-            if isinstance(cap, CaptureRecord) and _capture_covered_by_inbox(
+            if isinstance(cap, TraceRecord) and _capture_covered_by_fresh(
                 cap, origin_tier=origin_tier, kind=kind, stakes=stakes,
                 domain=domain, review_by=review_by, entities=entities,
             ):
                 return {
                     "reason": "exact_match",
-                    "matched_source": "inbox",
-                    "matched_id": cap.capture_id,
-                    "scan_errors": [asdict(e) for e in errors if e.path.startswith("captures/inbox")],
+                    "matched_source": "fresh",
+                    "matched_id": cap.trace_id,
+                    "scan_errors": [asdict(e) for e in errors if e.path.startswith("traces/fresh")],
                     "cosine": 1.0,
                 }
 
         for entry in matches:
-            doc = entry.record
-            if isinstance(doc, DocRecord) and any(
-                _capture_covered_by_node(doc, kind=kind, domain=domain, review_by=review_by,
+            memory = entry.record
+            if isinstance(memory, DocRecord) and any(
+                _capture_covered_by_memory(memory, kind=kind, domain=domain, review_by=review_by,
                                          entities=entities, fact=fact)
                 for fact in entry.facts[norm_new]
             ):
                 return {
                     "reason": "exact_match",
-                    "matched_source": "node",
-                    "matched_id": doc.id,
+                    "matched_source": "memory",
+                    "matched_id": memory.id,
                     "scan_errors": [asdict(error) for error in errors],
                     "cosine": 1.0,
-                    "matched_doc": {
-                        "id": doc.id,
-                        "title": doc.title,
-                        "summary": doc.summary,
-                        "domain": doc.domain,
-                        "kind": doc.kind,
+                    "matched_memory": {
+                        "id": memory.id,
+                        "title": memory.title,
+                        "summary": memory.summary,
+                        "domain": memory.domain,
+                        "kind": memory.kind,
                         "cosine": 1.0,
                     },
                 }

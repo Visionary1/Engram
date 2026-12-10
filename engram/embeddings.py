@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .types import EmbedConfig
 
+GEMINI_MODEL_COLLECTION = "models"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 MAX_EMBED_CHARS = 10000
 DEFAULT_BATCH_SIZE = 20
@@ -90,10 +91,10 @@ class GeminiEmbedder:
         if not key:
             raise EmbeddingError(None, "GEMINI_API_KEY not configured")
 
-        model_id = self.config.model.removeprefix("models/")
-        url = f"{GEMINI_API_BASE}/models/{model_id}:embedContent"
+        model_id = self.config.model.removeprefix(GEMINI_MODEL_COLLECTION + "/")
+        url = f"{GEMINI_API_BASE}/{GEMINI_MODEL_COLLECTION}/{model_id}:embedContent"
         body: dict[str, object] = {
-            "model": f"models/{model_id}",
+            "model": f"{GEMINI_MODEL_COLLECTION}/{model_id}",
             "content": {"parts": [{"text": text[:MAX_EMBED_CHARS]}]},
         }
         if self.config.dim > 0:
@@ -136,8 +137,8 @@ class GeminiEmbedder:
         if not key:
             raise EmbeddingError(None, "GEMINI_API_KEY not configured")
 
-        model_id = self.config.model.removeprefix("models/")
-        url = f"{GEMINI_API_BASE}/models/{model_id}:batchEmbedContents"
+        model_id = self.config.model.removeprefix(GEMINI_MODEL_COLLECTION + "/")
+        url = f"{GEMINI_API_BASE}/{GEMINI_MODEL_COLLECTION}/{model_id}:batchEmbedContents"
         size = max(1, min(100, batch_size))
         results: list[array.array] = []
 
@@ -146,7 +147,7 @@ class GeminiEmbedder:
             requests_body: list[dict[str, object]] = []
             for text in chunk:
                 item: dict[str, object] = {
-                    "model": f"models/{model_id}",
+                    "model": f"{GEMINI_MODEL_COLLECTION}/{model_id}",
                     "content": {"parts": [{"text": text[:MAX_EMBED_CHARS]}]},
                 }
                 if self.config.dim > 0:
@@ -216,5 +217,5 @@ class GeminiEmbedder:
             if not isinstance(methods, list) or not all(isinstance(method, str) for method in methods):
                 raise EmbeddingError(None, "Invalid supported methods in Gemini API response")
             if "embedContent" in methods or "embedding" in name.lower():
-                out.append(name.removeprefix("models/"))
+                out.append(name.removeprefix(GEMINI_MODEL_COLLECTION + "/"))
         return sorted(out)

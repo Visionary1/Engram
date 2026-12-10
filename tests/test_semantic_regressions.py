@@ -27,8 +27,8 @@ class SemanticRegressionTests(unittest.TestCase):
     def capture(self, text, **kwargs):
         return self.server.call_tool("mem_capture", {"text": text, **kwargs})
 
-    def doc(self, slug, summary, body):
-        path = self.vault / "nodes" / "life" / f"{slug}.md"
+    def memory(self, slug, summary, body):
+        path = self.vault / "memories" / "life" / f"{slug}.md"
         path.write_text(
             f"---\ntitle: {slug}\nkind: entity\nsummary: {summary}\nupdated: 2026-12-10\n---\n{body}\n",
             encoding="utf-8",
@@ -60,14 +60,14 @@ class SemanticRegressionTests(unittest.TestCase):
                 self.assertTrue(self.capture(second)["deduped"])
 
     def test_list_structure_is_specific_to_markdown_body(self):
-        self.doc("formula", "- summary expression", "## Current\n- - cos alpha\n* positive value\n- * sin beta")
+        self.memory("formula", "- summary expression", "## Current\n- - cos alpha\n* positive value\n- * sin beta")
         for text in ("summary expression", "cos alpha", "- positive value", "sin beta"):
             self.assertFalse(self.capture(text)["deduped"], text)
         for text in ("- summary expression", "- cos alpha", "positive value", "* sin beta"):
-            self.assertEqual(self.capture(text)["matched_source"], "node", text)
+            self.assertEqual(self.capture(text)["matched_source"], "memory", text)
 
     def test_mixed_markdown_lists_include_first_and_indented_items(self):
-        self.doc("mixed", "Mixed note", (
+        self.memory("mixed", "Mixed note", (
             "- First item\n## Current\nAn ordinary paragraph\n"
             "| Name | Score |\n| ---- | ----- |\n| Vega | 7 |\n"
             "* Parent item\n  - Nested item\n\t*\tNested tab item\n"
@@ -76,13 +76,13 @@ class SemanticRegressionTests(unittest.TestCase):
         for text in ("First item", "An ordinary paragraph", "| Vega | 7 |", "Parent item",
                      "Nested item", "Nested tab item", "- cos alpha", "--dry-run", "-no-space"):
             with self.subTest(text=text):
-                self.assertEqual(self.capture(text)["matched_source"], "node")
+                self.assertEqual(self.capture(text)["matched_source"], "memory")
         for text in ("cos alpha", "dry-run", "no-space", "Vega", "First"):
             with self.subTest(text=text):
                 self.assertFalse(self.capture(text)["deduped"])
 
     def test_fenced_examples_do_not_supply_facts(self):
-        self.doc("code", "Code examples", (
+        self.memory("code", "Code examples", (
             "```text\n- cos delta\n\x7e\x7e\x7e\nPlain example\n```\n"
             "  \x7e\x7e\x7etext\n* sin gamma\n```\nAnother example\n  \x7e\x7e\x7e\n- Outside fact\n"
             "```\nUnclosed example"
@@ -91,7 +91,7 @@ class SemanticRegressionTests(unittest.TestCase):
                      "* sin gamma", "Another example", "Unclosed example", "```text", "\x7e\x7e\x7e"):
             with self.subTest(text=text):
                 self.assertFalse(self.capture(text)["deduped"])
-        self.assertEqual(self.capture("Outside fact")["matched_source"], "node")
+        self.assertEqual(self.capture("Outside fact")["matched_source"], "memory")
 
     def test_long_fences_protect_examples_and_history_headings(self):
         for char, slug in (("`", "backticks"), ("\x7e", "tildes")):
@@ -103,7 +103,7 @@ class SemanticRegressionTests(unittest.TestCase):
                     f"## History\n{char * 4}\n{char * 3}\n## Misleading heading\n"
                     f"{char * 4}\n- {slug} historical fact\n## Current\n- {slug} current fact"
                 )
-                self.doc(slug, "Fence examples", body)
+                self.memory(slug, "Fence examples", body)
                 active = self.server.read({"id": f"life/{slug}"})["body"]
                 self.assertIn("## History inside code", active)
                 self.assertNotIn("Misleading heading", active)
@@ -111,7 +111,7 @@ class SemanticRegressionTests(unittest.TestCase):
                 for suffix in ("short fence example", "suffix example", "historical fact"):
                     self.assertFalse(self.capture(f"{slug} {suffix}")["deduped"])
                 for suffix in ("outside fact", "current fact"):
-                    self.assertEqual(self.capture(f"{slug} {suffix}")["matched_source"], "node")
+                    self.assertEqual(self.capture(f"{slug} {suffix}")["matched_source"], "memory")
 
     def test_fences_opened_by_list_items_keep_following_facts(self):
         cases = (
@@ -126,7 +126,7 @@ class SemanticRegressionTests(unittest.TestCase):
             with self.subTest(slug=slug):
                 example = f"{slug} code example"
                 outside = f"{slug} outside fact"
-                self.doc(slug, "Fence examples", (
+                self.memory(slug, "Fence examples", (
                     f"{prefix}{marker}text\n{continuation}- {marker}\n"
                     f"{continuation}> {marker}\n{continuation}- {example}\n"
                     f"{continuation}{marker}\n- ```inline code```\n- {outside}"
@@ -135,7 +135,7 @@ class SemanticRegressionTests(unittest.TestCase):
                 self.assertIsNone(index.check_capture_duplicate(f"{continuation}{marker}"))
                 for text in (example, f"{continuation}- {example}"):
                     self.assertFalse(self.capture(text)["deduped"])
-                self.assertEqual(self.capture(outside)["matched_source"], "node")
+                self.assertEqual(self.capture(outside)["matched_source"], "memory")
 
     def test_unclosed_fence_stops_at_end_of_its_list_or_quote(self):
         cases = (
@@ -148,28 +148,28 @@ class SemanticRegressionTests(unittest.TestCase):
         )
         for slug, body in cases:
             with self.subTest(slug=slug):
-                self.doc(slug, slug, body.replace("example", f"{slug} example")
+                self.memory(slug, slug, body.replace("example", f"{slug} example")
                          .replace("Outside fact", f"{slug} outside fact"))
                 self.assertFalse(self.capture(f"{slug} example")["deduped"])
-                self.assertEqual(self.capture(f"{slug} outside fact")["matched_source"], "node")
-        self.doc("root", "Root example", "```text\n\n## Current\n- Root example detail")
+                self.assertEqual(self.capture(f"{slug} outside fact")["matched_source"], "memory")
+        self.memory("root", "Root example", "```text\n\n## Current\n- Root example detail")
         self.assertFalse(self.capture("Root example detail")["deduped"])
 
     def test_indented_code_and_display_math_do_not_supply_facts(self):
-        self.doc("literal", "Literal examples", (
+        self.memory("literal", "Literal examples", (
             "Text\n\n    - signed design example\n\nOutside\n\n"
             "$$\n- x + y\n## History in math\n$$\n\n- Parent\n    - Nested list fact"
         ))
-        self.doc("first-code", "Code first", "    - signed first example\n\n- Next fact")
+        self.memory("first-code", "Code first", "    - signed first example\n\n- Next fact")
         for text in ("signed design example", "x + y", "signed first example"):
             with self.subTest(text=text):
                 self.assertFalse(self.capture(text)["deduped"])
         for text in ("Outside", "Nested list fact", "Next fact"):
             with self.subTest(text=text):
-                self.assertEqual(self.capture(text)["matched_source"], "node")
+                self.assertEqual(self.capture(text)["matched_source"], "memory")
 
     def test_html_code_blocks_end_at_their_matching_tag(self):
-        self.doc("html", "HTML examples", (
+        self.memory("html", "HTML examples", (
             "<PrE class='sample'><CODE title='</pre>'>\n"
             "<![unknown declaration]>\n- negative example\n"
             "</code>\n## History inside pre\n- still preformatted\n</PRE>\n- After pre\n"
@@ -184,7 +184,7 @@ class SemanticRegressionTests(unittest.TestCase):
         for text in ("After pre", "After one line", "After prelude", "After code-block",
                      "After inline example"):
             with self.subTest(text=text):
-                self.assertEqual(self.capture(text)["matched_source"], "node")
+                self.assertEqual(self.capture(text)["matched_source"], "memory")
 
     def test_unclosed_html_raw_text_example_keeps_next_fact_and_history(self):
         for outer, inner in (("pre", "script"), ("code", "style"),
@@ -192,7 +192,7 @@ class SemanticRegressionTests(unittest.TestCase):
             with self.subTest(outer=outer, inner=inner):
                 fact = f"Current fact after {inner}"
                 old = f"Old fact after {inner}"
-                self.doc(inner, "HTML example", (
+                self.memory(inner, "HTML example", (
                     f"<{outer}>\n<{inner}>\n</{outer}>\n- {fact}\n## History\n- {old}"
                 ))
                 args = {"id": f"life/{inner}"}
@@ -201,10 +201,10 @@ class SemanticRegressionTests(unittest.TestCase):
                 self.assertNotIn(old, active["body"])
                 full = self.server.read({**args, "include_history": True})
                 self.assertIn(f"## History\n- {old}", full["body"])
-                self.assertEqual(self.capture(fact)["matched_source"], "node")
+                self.assertEqual(self.capture(fact)["matched_source"], "memory")
 
     def test_entity_coverage_is_local_to_matching_fact(self):
-        self.doc("record", "The bill is paid.", "- Orion is retired.\n- Lyra is active.")
+        self.memory("record", "The bill is paid.", "- Orion is retired.\n- Lyra is active.")
         cases = [
             ("The bill is paid.", ["Orion"], False),
             ("Orion is retired.", ["Lyra"], False),
@@ -216,26 +216,26 @@ class SemanticRegressionTests(unittest.TestCase):
                 result = self.capture(text, entities=entities)
                 self.assertEqual(result["deduped"], covered)
                 if covered:
-                    self.assertEqual(result["matched_source"], "node")
+                    self.assertEqual(result["matched_source"], "memory")
 
     def test_punctuation_can_be_part_of_the_entity_name(self):
-        self.doc("languages", "C++ is enabled.", "service.local is active.")
+        self.memory("languages", "C++ is enabled.", "service.local is active.")
         for fact, part, whole in [
             ("C++ is enabled.", "C", "C++"),
             ("service.local is active.", "local", "service.local"),
         ]:
             self.assertFalse(self.capture(fact, entities=[part])["deduped"])
-            self.assertEqual(self.capture(fact, entities=[whole])["matched_source"], "node")
+            self.assertEqual(self.capture(fact, entities=[whole])["matched_source"], "memory")
 
     def test_duplicate_reports_errors_from_scanned_sources(self):
-        self.capture("Inbox match")
-        self.doc("record", "Node match", "Some details")
-        (self.vault / "nodes/life/bad.md").write_bytes(b"\xff")
-        (self.vault / "captures/inbox/bad.json").write_text("{")
+        self.capture("Fresh match")
+        self.memory("record", "Memory match", "Some details")
+        (self.vault / "memories/life/bad.md").write_bytes(b"\xff")
+        (self.vault / "traces/fresh/bad.json").write_text("{")
         index = EngramIndex(self.vault, EmbedConfig(enabled=False))
         for text, paths in [
-            ("Inbox match", {"captures/inbox/bad.json"}),
-            ("Node match", {"captures/inbox/bad.json", "nodes/life/bad.md"}),
+            ("Fresh match", {"traces/fresh/bad.json"}),
+            ("Memory match", {"traces/fresh/bad.json", "memories/life/bad.md"}),
         ]:
             match = index.check_capture_duplicate(text)
             self.assertEqual({e["path"] for e in match["scan_errors"]}, paths)
@@ -257,8 +257,8 @@ class SemanticRegressionTests(unittest.TestCase):
                 discover(payload)
         self.assertEqual(discover({"models": []}), [])
         self.assertEqual(discover({"models": [
-            {"name": "models/embedding-b"}, {"name": "models/other"},
-            {"name": "models/a", "supportedGenerationMethods": ["embedContent"]},
+            {"name": "models" + "/embedding-b"}, {"name": "models" + "/other"},
+            {"name": "models" + "/a", "supportedGenerationMethods": ["embedContent"]},
         ]}), ["a", "embedding-b"])
 
     def test_invalid_embedding_response_is_typed_for_single_and_batch(self):
@@ -285,7 +285,7 @@ class SemanticRegressionTests(unittest.TestCase):
                     self.assertAlmostEqual(vec[1], 0.8, places=6)
 
     def test_zero_document_and_query_embeddings_allow_lexical_recall(self):
-        self.doc("weather", "Weather report", "Rainfall forecast")
+        self.memory("weather", "Weather report", "Rainfall forecast")
         index = EngramIndex(self.vault, EmbedConfig(dim=2))
         responses = [
             io.BytesIO(b'{"embedding":{"values":[0,0]}}'),
@@ -316,15 +316,15 @@ class SemanticRegressionTests(unittest.TestCase):
         self.assertTrue(result["indexed_immediately"])
         self.assertIsNone(result["embed_error"])
         saved = json.loads((self.vault / result["rel_path"]).read_text(encoding="utf-8"))
-        self.assertEqual(saved["capture_id"], result["capture_id"])
+        self.assertEqual(saved["trace_id"], result["trace_id"])
         self.assertEqual(saved["text"], "Weather observation")
 
     def test_lint_checks_all_comparable_groups_once_and_reports_nonfinite(self):
         for slug in ("a", "b", "c", "d", "e"):
-            self.doc(slug, f"Summary {slug}", f"Fact {slug}")
+            self.memory(slug, f"Summary {slug}", f"Fact {slug}")
         EngramIndex(self.vault, EmbedConfig(enabled=False)).sync()
         with contextlib.closing(sqlite3.connect(self.vault / ".index" / "engram.db")) as conn, conn:
-            hashes = dict(conn.execute("SELECT title, content_hash FROM docs"))
+            hashes = dict(conn.execute("SELECT title, content_hash FROM memories"))
             groups = [
                 ("one", {"a": [1, 0], "b": [1, 0], "e": [0, 1]}),
                 ("two", {"a": [1, 0], "b": [1, 0]}),
@@ -341,18 +341,18 @@ class SemanticRegressionTests(unittest.TestCase):
         near = [i for i in issues if i.code == "NEAR_DUPLICATE"]
         self.assertEqual(len(near), 2)
         for first, second in (("a", "b"), ("c", "d")):
-            self.assertTrue(any(i.path == f"nodes/life/{first}.md" and f"life/{second}" in i.message for i in near))
+            self.assertTrue(any(i.path == f"memories/life/{first}.md" and f"life/{second}" in i.message for i in near))
         corrupt = [i for i in issues if i.code == "CORRUPT_EMBEDDING_CACHE"]
         self.assertEqual(len(corrupt), 1)
         self.assertIn("3 corrupted", corrupt[0].message)
 
     def test_recall_default_hops_zero_and_non_inverting_graph_expansion(self):
-        # Create 6 docs sharing a common term, where rank-6 links back to seeds, plus a pure linked doc.
-        self.doc("target-alpha", "Alpha decision summary", "Exact target alpha policy. [[life/linked-only]] [[life/neighbor-six]]")
+        # Create 6 memories sharing a common term, where rank-6 links back to seeds, plus a pure linked memory.
+        self.memory("target-alpha", "Alpha decision summary", "Exact target alpha policy. [[life/linked-only]] [[life/neighbor-six]]")
         for i in range(2, 6):
-            self.doc(f"seed-{i}", f"Seed {i} summary", f"target alpha context {i} [[life/neighbor-six]]")
-        self.doc("neighbor-six", "Neighbor six summary", "Mention of alpha once in passing.")
-        self.doc("linked-only", "Pure graph neighbor", "Completely unrelated vocabulary.")
+            self.memory(f"seed-{i}", f"Seed {i} summary", f"target alpha context {i} [[life/neighbor-six]]")
+        self.memory("neighbor-six", "Neighbor six summary", "Mention of alpha once in passing.")
+        self.memory("linked-only", "Pure graph neighbor", "Completely unrelated vocabulary.")
         idx = EngramIndex(self.vault, EmbedConfig(enabled=False))
         idx.sync()
 
@@ -372,14 +372,14 @@ class SemanticRegressionTests(unittest.TestCase):
         ids = [h.id for h in res_hops.hits]
         self.assertLess(ids.index("life/target-alpha"), ids.index("life/neighbor-six"))
 
-    def test_spacing_agnostic_and_bilingual_alias_cross_doc_recall(self):
-        # Aliased node with YAML block list + separate doc mentioning only English spaced form
-        (self.vault / "nodes" / "life" / "docreview-policy.md").write_text(
+    def test_spacing_agnostic_and_bilingual_alias_cross_memory_recall(self):
+        # Aliased memory with YAML block list + separate memory mentioning only English spaced form
+        (self.vault / "memories" / "life" / "docreview-policy.md").write_text(
             "---\n"
             "title: 검토 일정 개편 정책\n"
             "aliases:\n"
             "  - 문서검토\n"
-            "  - Doc Review\n"
+            "  - Memory Review\n"
             "  - DocReview\n"
             "kind: entity\n"
             "summary: 검토 일정 개편 핵심 규칙\n"
@@ -388,11 +388,11 @@ class SemanticRegressionTests(unittest.TestCase):
             "첫 검토 이후에는 기본 일정을 유지한다.\n",
             encoding="utf-8",
         )
-        self.doc("dynamic-pricing", "Dynamic pricing notes", "Doc Review schedule follows the release cycle.")
+        self.memory("dynamic-pricing", "Dynamic pricing notes", "Memory Review schedule follows the release cycle.")
         idx = EngramIndex(self.vault, EmbedConfig(enabled=False))
         idx.sync()
 
-        for q in ("문서검토", "문서 검토", "Doc Review", "DocReview"):
+        for q in ("문서검토", "문서 검토", "Memory Review", "DocReview"):
             with self.subTest(query=q):
                 res = idx.recall(q, limit=5)
                 ids = [h.id for h in res.hits]
@@ -400,43 +400,43 @@ class SemanticRegressionTests(unittest.TestCase):
                 self.assertIn("life/dynamic-pricing", ids[:3])
 
         # Invalid non-list aliases is flagged by lint
-        (self.vault / "nodes" / "life" / "bad-alias.md").write_text(
-            "---\ntitle: Bad\naliases: not-a-list\nkind: entity\nsummary: Bad alias doc\nupdated: 2026-12-10\n---\nBody\n",
+        (self.vault / "memories" / "life" / "bad-alias.md").write_text(
+            "---\ntitle: Bad\naliases: not-a-list\nkind: entity\nsummary: Bad alias memory\nupdated: 2026-12-10\n---\nBody\n",
             encoding="utf-8",
         )
         codes = {(i.code, i.path) for i in lint_vault(self.vault) if i.severity == "error"}
-        self.assertIn(("BAD_FRONTMATTER", "nodes/life/bad-alias.md"), codes)
+        self.assertIn(("BAD_FRONTMATTER", "memories/life/bad-alias.md"), codes)
 
     def test_mem_orient_lightweight_default_and_on_demand_map(self):
-        self.doc("alpha", "Alpha summary", "Alpha body")
-        (self.vault / "models" / "core-model.md").write_text(
-            "---\ntitle: Core Model\nkind: model\nsummary: Model summary\nupdated: 2026-12-10\n---\nModel body\n",
+        self.memory("alpha", "Alpha summary", "Alpha body")
+        (self.vault / "lenses" / "core-lens.md").write_text(
+            "---\ntitle: Core Model\nkind: lens\nsummary: Model summary\nupdated: 2026-12-10\n---\nModel body\n",
             encoding="utf-8",
         )
-        from engram.vault import write_map
-        write_map(self.vault)
+        from engram.vault import write_atlas
+        write_atlas(self.vault)
 
         default_out = self.server.orient({})
-        self.assertFalse(default_out["map_included"])
-        self.assertEqual(default_out["map"], "")
-        self.assertEqual(default_out["total_active_docs"], 2)
-        self.assertEqual([m["id"] for m in default_out["models"]], ["models/core-model"])
-        self.assertEqual(default_out["domains"], [{"domain": "life", "active_docs": 1, "overdue_reviews": 0,
+        self.assertFalse(default_out["atlas_included"])
+        self.assertEqual(default_out["atlas"], "")
+        self.assertEqual(default_out["total_active_memories"], 2)
+        self.assertEqual([m["id"] for m in default_out["lenses"]], ["lenses/core-lens"])
+        self.assertEqual(default_out["domains"], [{"domain": "life", "active_memories": 1, "overdue_reviews": 0,
                                                "recent": ["life/alpha"]}])
-        self.assertIn("map_hint", default_out)
+        self.assertIn("atlas_hint", default_out)
 
         domain_out = self.server.orient({"domain": "life"})
-        self.assertTrue(domain_out["map_included"])
-        self.assertIn("life/alpha", domain_out["map"])
+        self.assertTrue(domain_out["atlas_included"])
+        self.assertIn("life/alpha", domain_out["atlas"])
 
-        full_out = self.server.orient({"include_map": True})
-        self.assertTrue(full_out["map_included"])
-        self.assertIn("models/core-model", full_out["map"])
-        self.assertIn("life/alpha", full_out["map"])
+        full_out = self.server.orient({"include_atlas": True})
+        self.assertTrue(full_out["atlas_included"])
+        self.assertIn("lenses/core-lens", full_out["atlas"])
+        self.assertIn("life/alpha", full_out["atlas"])
 
     def test_no_embed_opt_out_skips_api_and_purges_cache_on_rebuild(self):
-        self.doc("public-note", "Public summary", "Public fact")
-        priv = self.vault / "nodes" / "life" / "private-note.md"
+        self.memory("public-note", "Public summary", "Public fact")
+        priv = self.vault / "memories" / "life" / "private-note.md"
         priv.write_text(
             "---\ntitle: Private Note\nkind: entity\nsummary: Private summary\nupdated: 2026-12-10\nno_embed: true\n---\nSensitive secretless note.\n",
             encoding="utf-8",
@@ -463,7 +463,7 @@ class SemanticRegressionTests(unittest.TestCase):
 
             # Rebuilding preserves only non-no_embed cache rows
             with contextlib.closing(sqlite3.connect(self.vault / ".index" / "engram.db")) as conn, conn:
-                priv_hash = conn.execute("SELECT content_hash FROM docs WHERE id = 'life/private-note'").fetchone()[0]
+                priv_hash = conn.execute("SELECT content_hash FROM memories WHERE id = 'life/private-note'").fetchone()[0]
                 conn.execute(
                     "INSERT INTO embedding_cache VALUES (?, ?, ?, ?)",
                     (priv_hash, idx.embed_config.model, 2, array.array("f", [1.0, 0.0]).tobytes()),
@@ -479,19 +479,19 @@ class SemanticRegressionTests(unittest.TestCase):
             encoding="utf-8",
         )
         codes = {(i.code, i.path) for i in lint_vault(self.vault) if i.severity == "error"}
-        self.assertIn(("BAD_FRONTMATTER", "nodes/life/private-note.md"), codes)
+        self.assertIn(("BAD_FRONTMATTER", "memories/life/private-note.md"), codes)
 
     def test_schema_v1_to_v2_upgrade_preserves_embedding_cache(self):
-        self.doc("legacy", "Legacy summary", "Legacy body")
+        self.memory("legacy", "Legacy summary", "Legacy body")
         db_path = self.vault / ".index" / "engram.db"
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        from engram.vault import scan_docs
-        doc_hash = scan_docs(self.vault)[0].content_hash
+        from engram.vault import scan_memories
+        memory_hash = scan_memories(self.vault)[0].content_hash
         # Create minimal v1 DB without schema_meta, aliases_json, no_embed, or compact_text
         with contextlib.closing(sqlite3.connect(db_path)) as conn, conn:
             conn.executescript(
                 """
-                CREATE TABLE docs (id TEXT PRIMARY KEY, rel_path TEXT, scope TEXT, domain TEXT, kind TEXT,
+                CREATE TABLE memories (id TEXT PRIMARY KEY, rel_path TEXT, scope TEXT, domain TEXT, kind TEXT,
                     title TEXT, summary TEXT, updated TEXT, review_by TEXT, status TEXT, superseded_by TEXT,
                     source_ref TEXT, active_body TEXT, history_body TEXT, content_hash TEXT, mtime_ns INTEGER);
                 CREATE TABLE embedding_cache (content_hash TEXT, model TEXT, dim INTEGER, vec BLOB,
@@ -500,43 +500,43 @@ class SemanticRegressionTests(unittest.TestCase):
             )
             conn.execute(
                 "INSERT INTO embedding_cache VALUES (?, ?, ?, ?)",
-                (doc_hash, "gemini-embedding-2", 2, array.array("f", [1.0, 0.0]).tobytes()),
+                (memory_hash, "gemini-embedding-2", 2, array.array("f", [1.0, 0.0]).tobytes()),
             )
         idx = EngramIndex(self.vault, EmbedConfig(model="gemini-embedding-2", dim=2, enabled=True))
         with patch.object(GeminiEmbedder, "embed_batch", side_effect=AssertionError("should reuse cached vector")):
             info = idx.sync(embed_missing=True)
         self.assertEqual(info["embedded_now"], 0)
-        self.assertEqual(info["docs"], 1)
+        self.assertEqual(info["total_memories"], 1)
         self.assertEqual(idx.recall("Legacy").hits[0].id, "life/legacy")
 
     def test_pending_capture_direct_recall_surfaces_in_top_hits(self):
         for i in range(6):
-            self.doc(f"bg-{i}", f"Background {i}", "문서 검토 관련 참고 배경 문서")
+            self.memory(f"bg-{i}", f"Background {i}", "문서 검토 관련 참고 배경 문서")
         cap = self.capture("문서검토 첫 검토 이후 변경 방지 정책을 금주 리뷰하기로 확정함")
         res = self.server.recall({"query": "문서 검토 첫 검토 이후 변경 방지 정책을 금주 리뷰"})
         ids = [h["id"] for h in res["hits"]]
-        self.assertIn(cap["capture_id"], ids[:2])
+        self.assertIn(cap["trace_id"], ids[:2])
 
-    def test_no_embed_excluded_from_related_docs_and_lint_and_aliases_searchable(self):
-        self.doc("pub", "Public doc", "Regular content")
-        (self.vault / "nodes" / "life" / "priv.md").write_text(
-            "---\ntitle: Private\naliases: [\"문서검토\", \"Doc Review\"]\nkind: entity\nsummary: Private summary\nupdated: 2026-12-10\nno_embed: true\n---\nUnrelated words.\n",
+    def test_no_embed_excluded_from_related_memories_and_lint_and_aliases_searchable(self):
+        self.memory("pub", "Public memory", "Regular content")
+        (self.vault / "memories" / "life" / "priv.md").write_text(
+            "---\ntitle: Private\naliases: [\"문서검토\", \"Memory Review\"]\nkind: entity\nsummary: Private summary\nupdated: 2026-12-10\nno_embed: true\n---\nUnrelated words.\n",
             encoding="utf-8",
         )
         idx = EngramIndex(self.vault, EmbedConfig(dim=2, enabled=True))
         idx.sync()
         with contextlib.closing(sqlite3.connect(self.vault / ".index" / "engram.db")) as conn, conn:
-            hashes = dict(conn.execute("SELECT id, content_hash FROM docs"))
+            hashes = dict(conn.execute("SELECT id, content_hash FROM memories"))
             vec = array.array("f", [1.0, 0.0]).tobytes()
             for h in (hashes["life/pub"], hashes["life/priv"], "cap_hash"):
                 conn.execute("INSERT OR REPLACE INTO embedding_cache VALUES (?, ?, ?, ?)", (h, idx.embed_config.model, 2, vec))
-        related = idx.find_related_docs("zeta quartz nebula", content_hash="cap_hash", min_cosine=0.5)
+        related = idx.find_related_memories("zeta quartz nebula", content_hash="cap_hash", min_cosine=0.5)
         self.assertEqual([r["id"] for r in related], ["life/pub"])
         self.assertEqual(related[0].get("cosine"), 1.0)
         near = [i for i in lint_vault(self.vault) if i.code == "NEAR_DUPLICATE"]
         self.assertEqual(near, [])
-        # Lexical find_related_docs still finds via aliases
-        alias_related = idx.find_related_docs("문서검토", limit=3)
+        # Lexical find_related_memories still finds via aliases
+        alias_related = idx.find_related_memories("문서검토", limit=3)
         self.assertEqual([r["id"] for r in alias_related], ["life/priv"])
 
     def test_alias_compact_expansion_preserves_multiword_aliases_without_cross_pairs(self):
@@ -550,19 +550,19 @@ class SemanticRegressionTests(unittest.TestCase):
             self.assertNotIn(junk, q)
 
     def test_frontmatter_comments_quoted_commas_empty_item_and_orient_whitespace_domain(self):
-        from engram.vault import parse_frontmatter, write_map
+        from engram.vault import parse_frontmatter, write_atlas
         meta, _ = parse_frontmatter(
             "---\n"
             "title: Sample\n"
             "aliases: # bilingual terms\n"
             "  - 문서검토 # korean\n"
-            "  - \"Doc Review\"\n"
+            "  - \"Memory Review\"\n"
             "kind: entity\n"
             "summary: Sample summary\n"
             "updated: 2026-12-10\n"
             "---\nBody\n"
         )
-        self.assertEqual(meta["aliases"], ["문서검토", "Doc Review"])
+        self.assertEqual(meta["aliases"], ["문서검토", "Memory Review"])
         meta_inline, _ = parse_frontmatter(
             "---\n"
             "title: Inline\n"
@@ -574,19 +574,19 @@ class SemanticRegressionTests(unittest.TestCase):
         )
         self.assertEqual(meta_inline["aliases"], ["Foo, Bar", "Baz"])
 
-        (self.vault / "nodes" / "life" / "empty-alias.md").write_text(
+        (self.vault / "memories" / "life" / "empty-alias.md").write_text(
             "---\ntitle: Empty\naliases:\n  - \"\"\nkind: entity\nsummary: Empty alias item\nupdated: 2026-12-10\n---\nBody\n",
             encoding="utf-8",
         )
         codes = {(i.code, i.path) for i in lint_vault(self.vault) if i.severity == "error"}
-        self.assertIn(("BAD_FRONTMATTER", "nodes/life/empty-alias.md"), codes)
+        self.assertIn(("BAD_FRONTMATTER", "memories/life/empty-alias.md"), codes)
 
-        (self.vault / "nodes" / "life" / "empty-alias.md").unlink()
-        self.doc("alpha", "Alpha summary", "Alpha body")
-        write_map(self.vault)
+        (self.vault / "memories" / "life" / "empty-alias.md").unlink()
+        self.memory("alpha", "Alpha summary", "Alpha body")
+        write_atlas(self.vault)
         orient = self.server.orient({"domain": "   "})
-        self.assertFalse(orient["map_included"])
-        self.assertEqual(orient["map"], "")
+        self.assertFalse(orient["atlas_included"])
+        self.assertEqual(orient["atlas"], "")
 
     def test_frontmatter_mid_token_apostrophes_and_escaped_quotes(self):
         from engram.vault import parse_frontmatter
