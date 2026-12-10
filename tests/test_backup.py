@@ -27,8 +27,12 @@ class BackupTests(unittest.TestCase):
             backup._git(p, "config", "user.email", "fixture@example.invalid")
             backup._git(p, "add", ".")
             backup._git(p, "commit", "-qm", "Initial vault")
-        backup._git(base, "clone", "-q", str(Path(backup.__file__).resolve().parents[1]),
-                    str(self.repos["engram-engine"]))
+        # A linked worktree or installed package uses the configured trusted checkout.
+        # Keep that trust anchor separate from the engine being backed up.
+        trusted = base / "trusted-engine"
+        backup._git(base, "clone", "-q", str(Path(backup.__file__).resolve().parents[1]), str(trusted))
+        backup._git(base, "clone", "-q", str(trusted), str(self.repos["engram-engine"]))
+        self.enterContext(patch.dict(backup.DEFAULT_REPOS, {"engram-engine": trusted}))
         self.inbox = self.repos["work"] / "captures/inbox/pending.json"
         self.inbox.write_text('{"text":"consolidation fixture"}')
 

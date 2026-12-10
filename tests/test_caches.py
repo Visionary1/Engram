@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+import array
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from engram import cli, index
+from engram.embeddings import GeminiEmbedder
+from engram.index import EngramIndex
+from engram.types import EmbedConfig
+from engram.vault import init_vault, write_capture
+
+
+class CacheTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.vault = Path(temp.name) / "vault"
+        init_vault(self.vault, ["life"], init_git=False)
+        self.config = EmbedConfig(model="local-fake", dim=2)
+        self.idx = EngramIndex(self.vault, self.config)
+        self.doc = self.vault / "nodes/life/item.md"
+        self.doc.write_text("---\ntitle: Item\n---\n- green prism\n")
+        self.idx.sync(embed_missing=False)
+        self.vector = array.array("f", [1, 0])
+
+    def disk_state(self):
+        return {p.name: (p.stat().st_mtime_ns, p.read_bytes())
+                for p in self.idx.db_path.parent.iterdir() if p.is_file()}
+
+    def test_default_sync_leaves_embedding_backlog_for_cli_reindex(self):
+        self.doc.write_text("---\ntitle: Updated\n---\nNew marker")
+        with patch.object(GeminiEmbedder, "embed_batch", return_value=[self.vector]) as fetch:
+            self.assertEqual(self.idx.sync()["embedded_now"], 0)
+            self.assertEqual(self.idx.sync()["embedded_now"], 0)
+            fetch.assert_not_called()
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = cli.main(["--vault", str(self.vault), "--embed-model", self.config.model,
+                                 "--embed-dim", "2", "reindex"])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(output.getvalue())["embedded_now"], 1)
+            fetch.assert_called_once()
+            self.assertIn("New marker", fetch.call_args.args[0][0])
+
+    def test_query_cache_normalization_restart_privacy_and_readonly(self):
+        sensitive = "Café confidential"
+        with patch.object(GeminiEmbedder, "embed_batch", return_value=[self.vector]), \
+             patch.object(GeminiEmbedder, "embed", return_value=self.vector) as embed:
+            self.idx.recall("  Cafe\u0301\t confidential  ")
+            self.idx.recall(sensitive)
+            embed.assert_called_once_with(sensitive)
+            with contextlib.closing(sqlite3.connect(self.idx.db_path)) as db:
+                rows = db.execute("SELECT query_hash, model, dim FROM query_embedding_cache").fetchall()
+            self.assertEqual(rows, [(hashlib.sha256(sensitive.encode()).digest(), self.config.model, 2)])
+            self.assertNotIn(sensitive.encode(), self.idx.db_path.read_bytes())
+            ro = EngramIndex(self.vault, self.config, read_only=True)
+            before = self.disk_state()
+            ro.recall(sensitive)
+            self.assertEqual(embed.call_count, 1)
+            ro.recall("new private prompt")
+            ro.recall("new   private prompt")
+            self.assertEqual(embed.call_count, 2)
+            self.assertEqual(self.disk_state(), before)
+            EngramIndex(self.vault, EmbedConfig(enabled=False)).recall("local only")
+            self.assertEqual(embed.call_count, 2)
+            with contextlib.closing(sqlite3.connect(self.idx.db_path)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM query_embedding_cache").fetchone()[0], 1)
+
+    def test_query_model_dim_and_invalid_disk_entry(self):
+        with patch.object(GeminiEmbedder, "embed", return_value=self.vector) as embed:
+            self.idx._query_vector("query", persist=True)
+            with contextlib.closing(sqlite3.connect(self.idx.db_path)) as db, db:
+                db.execute("UPDATE query_embedding_cache SET vec=?", (array.array("f", [float("nan"), 0]).tobytes(),))
+            EngramIndex(self.vault, self.config)._query_vector("query", persist=True)
+            EngramIndex(self.vault, EmbedConfig(model="other", dim=2))._query_vector("query", persist=True)
+            embed.return_value = array.array("f", [1, 0, 0])
+            EngramIndex(self.vault, EmbedConfig(model=self.config.model, dim=3))._query_vector("query", persist=True)
+            self.assertEqual(embed.call_count, 4)
+        with contextlib.closing(sqlite3.connect(self.idx.db_path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM query_embedding_cache").fetchone()[0], 3)
+
+    def test_query_lru_bounds_and_recency_across_instances(self):
+        with patch.object(GeminiEmbedder, "embed", return_value=self.vector) as embed:
+            for n in range(256):
+                self.idx._query_vector(str(n), persist=True)
+            self.assertEqual(len(self.idx._query_vectors), 128)
+            self.idx._query_vector("0", persist=True)
+            self.idx._query_vector("256", persist=True)
+            fresh = EngramIndex(self.vault, self.config)
+            fresh._query_vector("0", persist=True)
+            self.assertEqual(embed.call_count, 257)
+            fresh._query_vector("1", persist=True)
+            self.assertEqual(embed.call_count, 258)
+        with contextlib.closing(sqlite3.connect(self.idx.db_path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM query_embedding_cache").fetchone()[0], 256)
+
+    def test_decoded_map_reuses_and_invalidates_on_external_write_and_replacement(self):
+        db_path = self.idx.db_path
+        ro = EngramIndex(self.vault, self.config, read_only=True)
+        with contextlib.closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("INSERT INTO embedding_cache VALUES (?, ?, 2, ?)",
+                       ("first", self.config.model, self.vector.tobytes()))
+        with patch.object(index, "_decode_vec", wraps=index._decode_vec) as decode:
+            self.assertEqual(ro._load_vec_map_ro()["first"], self.vector)
+            self.assertEqual(ro._load_vec_map_ro()["first"], self.vector)
+            self.assertEqual(decode.call_count, 1)
+            replacement = db_path.with_name("replacement")
+            shutil.copyfile(db_path, replacement)
+            with contextlib.closing(sqlite3.connect(db_path)) as db, db:
+                db.execute("UPDATE embedding_cache SET vec=?", (array.array("f", [0, 1]).tobytes(),))
+            self.assertEqual(list(ro._load_vec_map_ro()["first"]), [0, 1])
+            os.replace(replacement, db_path)
+            self.assertEqual(ro._load_vec_map_ro()["first"], self.vector)
+            self.assertEqual(decode.call_count, 3)
+
+    def test_dedup_changed_deleted_and_symlinked_inputs(self):
+        cap = write_capture(self.vault, mode="rw", text="pending marker")
+        with patch.object(index, "load_index_file", wraps=index.load_index_file) as load:
+            self.assertEqual(self.idx.check_capture_duplicate("green prism")["matched_source"], "node")
+            cold_calls = load.call_count
+            self.assertGreaterEqual(cold_calls, 2)
+            self.assertEqual(self.idx.check_capture_duplicate("pending marker")["matched_id"], cap.capture_id)
+            self.assertEqual(load.call_count, cold_calls)
+            original = self.doc.stat()
+            self.doc.write_text(self.doc.read_text().replace("green", "black"))
+            os.utime(self.doc, ns=(original.st_atime_ns, original.st_mtime_ns))
+            self.assertIsNone(self.idx.check_capture_duplicate("green prism"))
+            self.assertEqual(self.idx.check_capture_duplicate("black prism")["matched_id"], "life/item")
+            self.assertEqual(load.call_count, cold_calls + 1)
+            (self.vault / cap.rel_path).unlink()
+            self.assertIsNone(self.idx.check_capture_duplicate("pending marker"))
+            moved = self.vault.parent / "outside.md"
+            self.doc.rename(moved)
+            self.doc.symlink_to(moved)
+            self.assertIsNone(self.idx.check_capture_duplicate("black prism"))
+            self.assertEqual(load.call_count, cold_calls + 1)
+
+    def test_related_candidates_follow_unsynced_doc_edit_and_delete_locally(self):
+        self.doc.write_text("---\ntitle: Item\n---\n- purple crystal\n")
+        with patch.object(GeminiEmbedder, "embed", side_effect=AssertionError("network")):
+            self.assertEqual(self.idx.find_related_docs("purple crystal")[0]["id"], "life/item")
+            self.assertEqual(self.idx.find_related_docs("green prism"), [])
+            self.doc.unlink()
+            self.assertEqual(self.idx.find_related_docs("purple crystal"), [])

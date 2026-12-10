@@ -30,7 +30,7 @@ flowchart LR
 전체 흐름은 세 단계로 단순하게 돌아가요(읽기/쓰기 분리, CQRS).
 
 1. **작업 중에 메모를 남기기만 해요.** 에이전트가 새 사실을 기록하면 `captures/inbox/`에 메모 한 건이 JSON 파일 하나로 저장돼요. 기존 정본을 직접 수정하지 않으니 여러 에이전트가 한 문서를 덮어쓸 걱정을 덜 수 있어요.
-2. **정리 전에도 찾아볼 수 있어요.** Engram은 메모를 저장한 뒤 검색 색인을 갱신해요. 색인 갱신이 지연되면 기록 결과의 `index_error`에서 원인을 확인할 수 있어요.
+2. **정리 전에도 찾아볼 수 있어요.** Engram은 메모를 저장하면 바로 로컬 전문 검색 색인에 반영해요. 새 메모의 임베딩은 나중에 `reindex`를 실행할 때 만들어요. 색인 갱신이 지연되면 기록 결과의 `index_error`에서 원인을 확인할 수 있어요.
 3. **정해 둔 시간에 정본으로 정리해요.** 작성자 한 명이 쌓인 메모를 검토해 `nodes/`와 `models/` 정본에 반영하고 Git에 커밋해요. 이 정리 작업을 **Dreaming**이라고 해요(추가 전용 수집과 야간 압축, LSM-Tree Compaction). 작성자와 실행 일정은 아래 템플릿으로 직접 설정해요.
 
 ## 여러 AI가 함께 써도 무너지지 않는 여섯 가지 설계
@@ -41,7 +41,7 @@ flowchart LR
 
 ### 2. 사람이 읽는 정본과 검색용 색인을 분리해요 (재생 가능한 파생 색인, Derived Materialized Index)
 
-정본은 일반 텍스트 편집기로 열어 읽을 수 있는 마크다운 파일이에요. Git에 커밋한 변경 내역은 원할 때 비교하거나 이전 상태로 되돌릴 수 있어요. 빠른 검색을 맡는 SQLite 파일(`.index/engram.db`)은 정본과 대기 중인 메모에서 뽑아낸 파생 색인이에요. 색인 파일이 망가져도 정본과 대기 중인 메모만 있으면 언제든 처음부터 다시 만들 수 있어요.
+정본은 일반 텍스트 편집기로 열어 읽을 수 있는 마크다운 파일이에요. Git에 커밋한 변경 내역은 원할 때 비교하거나 이전 상태로 되돌릴 수 있어요. 빠른 검색을 맡는 SQLite 파일(`.index/engram.db`)은 정본과 대기 중인 메모에서 뽑아낸 파생 색인이에요. Engram은 파일 상태를 비교해 달라진 파일만 다시 읽어요. 읽기 전용 모드에서는 사용 가능한 디스크 색인을 직접 조회하고, 아직 반영되지 않은 변경분은 메모리에서 합쳐요. 색인 파일이 망가져도 정본과 대기 중인 메모만 있으면 언제든 처음부터 다시 만들 수 있어요.
 
 ### 3. 에이전트 역할에 맞춰 최소 권한만 열어 줘요 (최소 권한 격리, Capability-Based Access Control)
 
@@ -65,12 +65,13 @@ flowchart LR
 
 ### 5. 필요한 문서만 단계별로 골라 읽어요 (단계적 맥락 로딩, Progressive Disclosure)
 
-저장소의 모든 노트를 한꺼번에 AI에게 넘기면 불필요한 정보가 섞여 정작 중요한 맥락이 묻혀 버려요. Engram은 큰 그림에서 세부 본문으로 좁혀 들어가는 네 단계를 따라요.
+에이전트는 `mem_context` 한 번으로 현재 상황과 필요한 기록을 함께 읽을 수 있어요. 응답 한도는 기본 9,000바이트예요.
 
-1. `orient`로 현재 상황을 적은 `HORIZON.md`, 판단 기준을 담은 모델 노트 목록, 주제별 문서 수를 확인해요.
-2. 특정 주제의 목차가 필요하면 `orient --domain projects`처럼 주제를 지정해 `MAP.md`의 해당 부분만 읽어요.
-3. `recall`로 관련 기록을 찾아요.
-4. `read`에 검색 결과의 문서 ID를 넘겨 필요한 본문만 읽어요.
+1. 인자 없이 호출하면 `HORIZON.md`의 현재 상황, 모델 노트 목록, 주제별 문서 수와 최근 대기 메모의 요약을 받아요. 특정 주제의 목차까지 보려면 `orient: true`와 `domain`을 함께 지정해요.
+2. 질문이 있으면 `query`를 넣어요. 관련 기록 중 상위 세 건까지 본문을 함께 받고, 나머지는 짧은 발췌문으로 훑어볼 수 있어요. 본문이 길고 검색어와 일치하는 구절이 있으면 그 주변을 먼저 보여 줘요. 현재 상황도 같이 보려면 `orient: true`를 더해요.
+3. 문서 ID를 알고 있으면 `ids`에 최대 열 개를 담아 한 번에 읽어요. 본문이 응답 한도에서 잘리면 `body_truncated`가 표시돼요.
+
+사람이나 스크립트는 명령줄에서 `orient`, `recall`, `read`, `capture`를 그대로 쓸 수 있어요.
 
 검색은 단어와 연속된 세 글자(트라이그램)를 함께 찾고 띄어쓰기 차이도 처리해요. 문서에 한영 별칭을 적어 두면 다른 언어의 이름으로도 찾을 수 있어요. 임베딩을 켜면 뜻이 비슷한 문서의 순위까지 반영해요. 각 검색 목록의 순위를 합산하는 방식을 RRF라고 해요. `recall`에 `--hops 1`을 주면 문서 링크를 한 단계 따라가요.
 
@@ -119,7 +120,7 @@ engram --vault "$VAULT" --no-embed reindex --rebuild
 
 단어가 정확히 일치하지 않아도 뜻이 비슷한 기억을 찾고 싶다면 문장을 숫자로 표현하는 임베딩을 활용할 수 있어요.
 
-기본 설정은 Gemini 임베딩을 시도해요. 실행 환경에 키가 있으면 일반 기록 추가나 검색만으로도 문서 내용, 대기 중인 메모, 검색어가 전송될 수 있어요. Engram이 Gemini에 보내는 요청을 끄려면 기록, 재색인, 검색 명령과 각 MCP 서버의 실행 인자 모두에 `--no-embed`를 넣어요. 검색 결과는 요청한 AI 앱에 전달돼요. 그 앱이 모델에 보내는 내용은 앱의 설정에 따라 달라져요.
+기본 설정은 Gemini 임베딩을 시도해요. 키가 있으면 검색할 때 검색어를, `reindex`를 실행할 때 임베딩이 필요한 문서와 대기 메모를 Gemini에 보낼 수 있어요. 같은 검색어의 벡터가 캐시에 있으면 다시 요청하지 않아요. 읽기 전용 서버도 기존 캐시를 읽을 수 있어요. Engram이 Gemini에 보내는 요청을 끄려면 기록, 재색인, 검색 명령과 각 MCP 서버의 실행 인자 모두에 `--no-embed`를 넣어요. 검색 결과는 요청한 AI 앱에 전달돼요. 그 앱이 모델에 보내는 내용은 앱의 설정에 따라 달라져요.
 
 ### 1. 임베딩 없이도 바로 시작할 수 있어요
 외부 API 키 없이 로컬에서만 검색하려면 명령 이름 앞에 전역 옵션 `--no-embed`를 넣어요. MCP 설정도 같은 순서를 써요. 이 모드에서도 단어, 트라이그램, 별칭으로 검색하고 문서 링크를 따라갈 수 있어요.
@@ -140,13 +141,13 @@ engram --vault "$VAULT" recall "API review schedule"
 
 1. `engram/embeddings.py`의 `GeminiEmbedder`를 참고해 `EmbedConfig`를 받는 어댑터를 작성해요. 검색어 하나에는 `embed(text)`, 여러 기록에는 `embed_batch(texts, *, batch_size=20)`를 사용해요. 배치 결과는 입력과 같은 수와 순서로 반환해요. 각 벡터의 차원이 맞고 모든 값이 유한하며 길이가 0보다 큰지 확인한 뒤 `normalize_vector`로 정규화해 `array.array("f")`로 반환해요. 요청 실패는 `EmbeddingError`로 알려요.
 2. `engram/index.py`의 `EngramIndex`가 새 어댑터를 생성하도록 연결해요. `check-embed`는 `engram/cli.py`에서 어댑터를 따로 생성하고 `api_key()`, `list_embedding_models()`, `embed(text)`를 호출해요. 이 진단 명령도 바꾸려면 새 제공자의 인증과 모델 조회 방식에 맞춰 연결해요.
-3. 캐시 키는 `(content_hash, model, dim)`이에요. 제공자 이름을 따로 저장하지 않으므로 서로 다른 제공자나 모델 버전에는 고유한 모델 식별자를 사용해요. 어댑터에서 그 식별자를 실제 모델명으로 변환한 뒤 `--embed-model`과 `--embed-dim`을 지정해 `reindex`를 실행해요. 같은 모델명과 차원을 재사용하면 이전 벡터가 선택될 수 있어요.
+3. 문서 벡터의 캐시 키는 `(content_hash, model, dim)`이에요. 제공자 이름을 따로 저장하지 않으므로 서로 다른 제공자나 모델 버전에는 고유한 모델 식별자를 사용해요. 어댑터에서 그 식별자를 실제 모델명으로 변환한 뒤 `--embed-model`과 `--embed-dim`을 지정해 `reindex`를 실행해요. 같은 모델명과 차원을 재사용하면 이전 벡터가 선택될 수 있어요.
 
 ## 에이전트와 연결하기 (MCP)
 
 MCP(Model Context Protocol)로 연결하면 에이전트가 Engram의 검색과 기록 도구를 호출할 수 있어요. 아래 설정에서 두 개의 절대경로를 실제 가상환경의 `engram` 실행 파일 경로와 기억 저장소 경로로 바꿔 등록하세요.
 
-권한 모드는 에이전트 역할에 맞춰 `--mode` 뒤에 `ro`, `capture`, `rw` 중 하나를 골라요. 정본 마크다운 편집은 MCP 도구 대신 별도의 파일 시스템 권한을 가진 전담 작성자가 맡아요.
+모든 모드에서 `mem_context`로 기억을 읽을 수 있어요. 새 메모를 남기는 `mem_capture`는 `capture`와 `rw` 모드에서만 쓸 수 있어요. 권한 모드는 에이전트 역할에 맞춰 `--mode` 뒤에 `ro`, `capture`, `rw` 중 하나를 골라요. 정본 마크다운 편집은 MCP 도구 대신 별도의 파일 시스템 권한을 가진 전담 작성자가 맡아요.
 
 **OpenBot**에서 로컬 MCP 서버를 등록할 때 사용할 설정값이에요.
 
@@ -167,7 +168,7 @@ command = "/absolute/path/to/.venv/bin/engram"
 args = ["--vault", "/absolute/path/to/vault", "--mode", "capture", "--no-embed", "mcp"]
 ```
 
-**Claude Desktop**의 `claude_desktop_config.json`과 **Cursor**의 프로젝트 파일 `.cursor/mcp.json`에는 아래 설정을 사용해요. 연결을 마친 뒤 `mem_orient`를 호출해 저장소가 정상적으로 읽히는지 확인해 보세요. [Claude Desktop 연결](https://py.sdk.modelcontextprotocol.io/get-started/real-host/) / [Cursor 연결](https://cursor.com/guides/coding-agent-mcp)
+**Claude Desktop**의 `claude_desktop_config.json`과 **Cursor**의 프로젝트 파일 `.cursor/mcp.json`에는 아래 설정을 사용해요. 연결을 마친 뒤 인자 없이 `mem_context`를 호출해 저장소가 정상적으로 읽히는지 확인해 보세요. [Claude Desktop 연결](https://py.sdk.modelcontextprotocol.io/get-started/real-host/) / [Cursor 연결](https://cursor.com/guides/coding-agent-mcp)
 
 ```json
 {
@@ -184,7 +185,7 @@ args = ["--vault", "/absolute/path/to/vault", "--mode", "capture", "--no-embed",
 
 실제 에이전트 팀에 바로 도입할 수 있도록 운영 템플릿 세 가지를 함께 제공해요.
 
-- **에이전트 기록 규칙**: 사용 중인 에이전트 지침에 [기록 규칙](templates/agent-memory-rules.md)을 추가해 세션 시작 시 `mem_orient` 호출과 `mem_capture` 사용 기준을 맞춰 두세요.
+- **에이전트 기록 규칙**: 사용 중인 에이전트 지침에 [기록 규칙](templates/agent-memory-rules.md)을 추가해 세션을 시작할 때 `mem_context`로 최근 기록을 살펴보고, 오래 남길 사실은 `mem_capture`로 기록해요.
 - **일일 정리(Dreaming) 루틴**: 지정한 전담 작성자 한 명에게 [일일 정리 프롬프트](templates/dreaming-routine-prompt.md)를 맡겨 주세요. 실행 일정은 사용 중인 에이전트 환경의 스케줄러에서 설정하면 돼요.
 - **복원 검증 백업**: [백업 예제](templates/backup-example.sh)는 `ENGRAM_MEMORY_ROOT` 아래의 Git 저장소 세 개(`personal`, `work`, 신뢰하는 엔진 체크아웃 `.engram`)를 대상으로 해요. 세 저장소에 첫 커밋을 만들고 대기 중인 캡처를 제외한 변경 사항을 커밋해 둔 뒤 별도의 `ENGRAM_BACKUP_ROOT`를 지정해 실행해 보세요. 임시 경로에서 실제 복원과 무결성 검사를 마친 뒤에만 백업을 게시해요.
 

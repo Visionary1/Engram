@@ -33,7 +33,7 @@ class ModeSpec:
 MODE_CAPABILITIES: dict[Mode, ModeSpec] = {
     "ro": ModeSpec(
         mode="ro",
-        tools=("mem_orient", "mem_recall", "mem_read"),
+        tools=("mem_context",),
         allow_capture=False,
         allow_decision_capture=False,
         allow_high_stakes=False,
@@ -41,7 +41,7 @@ MODE_CAPABILITIES: dict[Mode, ModeSpec] = {
     ),
     "capture": ModeSpec(
         mode="capture",
-        tools=("mem_orient", "mem_recall", "mem_read", "mem_capture"),
+        tools=("mem_context", "mem_capture"),
         allow_capture=True,
         allow_decision_capture=False,
         allow_high_stakes=False,
@@ -49,7 +49,7 @@ MODE_CAPABILITIES: dict[Mode, ModeSpec] = {
     ),
     "rw": ModeSpec(
         mode="rw",
-        tools=("mem_orient", "mem_recall", "mem_read", "mem_capture"),
+        tools=("mem_context", "mem_capture"),
         allow_capture=True,
         allow_decision_capture=True,
         allow_high_stakes=True,
@@ -144,6 +144,8 @@ class RecallResult:
     pending_captures: int
     hits: tuple[RecallHit, ...]
     scan_errors: tuple[ScanError, ...] = ()
+    inline_bodies: tuple[str, ...] = ()
+    inline_search_terms: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

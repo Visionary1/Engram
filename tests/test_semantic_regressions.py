@@ -104,7 +104,7 @@ class SemanticRegressionTests(unittest.TestCase):
                     f"{char * 4}\n- {slug} historical fact\n## Current\n- {slug} current fact"
                 )
                 self.doc(slug, "Fence examples", body)
-                active = self.server.call_tool("mem_read", {"id": f"life/{slug}"})["body"]
+                active = self.server.read({"id": f"life/{slug}"})["body"]
                 self.assertIn("## History inside code", active)
                 self.assertNotIn("Misleading heading", active)
                 self.assertNotIn(f"{slug} historical fact", active)
@@ -196,10 +196,10 @@ class SemanticRegressionTests(unittest.TestCase):
                     f"<{outer}>\n<{inner}>\n</{outer}>\n- {fact}\n## History\n- {old}"
                 ))
                 args = {"id": f"life/{inner}"}
-                active = self.server.call_tool("mem_read", args)
+                active = self.server.read(args)
                 self.assertTrue(active["has_history"])
                 self.assertNotIn(old, active["body"])
-                full = self.server.call_tool("mem_read", {**args, "include_history": True})
+                full = self.server.read({**args, "include_history": True})
                 self.assertIn(f"## History\n- {old}", full["body"])
                 self.assertEqual(self.capture(fact)["matched_source"], "node")
 
@@ -295,24 +295,26 @@ class SemanticRegressionTests(unittest.TestCase):
         with patch.object(index.embedder, "api_key", return_value="offline"), patch(
             "urllib.request.urlopen", side_effect=responses,
         ):
-            rejected = index.sync()
+            rejected = index.sync(embed_missing=True)
             self.assertEqual(rejected["embedded_now"], 0)
             self.assertIn("Zero-norm", rejected["embed_error"])
-            self.assertEqual(index.sync()["embedded_now"], 1)
+            self.assertEqual(index.sync(embed_missing=True)["embedded_now"], 1)
             result = index.recall("Rainfall")
         self.assertEqual(result.search_mode, "lexical_fallback")
         self.assertIn("Zero-norm", result.embed_error)
         self.assertEqual(result.hits[0].id, "life/weather")
         self.assertNotIn("semantic", result.hits[0].signals)
 
-    def test_capture_returns_durable_id_and_embedding_error(self):
+    def test_capture_returns_durable_id_and_defers_embedding_errors(self):
         self.server = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(dim=2))
         with patch.object(GeminiEmbedder, "api_key", return_value="offline"), patch(
             "urllib.request.urlopen", side_effect=lambda *a, **k: io.BytesIO(b'{"embedding":{"values":[{},0]}}')
-        ):
+        ) as transport:
             result = self.capture("Weather observation")
+            transport.assert_not_called()
+            self.assertTrue(self.server.index.sync(embed_missing=True)["embed_error"])
         self.assertTrue(result["indexed_immediately"])
-        self.assertTrue(result["embed_error"])
+        self.assertIsNone(result["embed_error"])
         saved = json.loads((self.vault / result["rel_path"]).read_text(encoding="utf-8"))
         self.assertEqual(saved["capture_id"], result["capture_id"])
         self.assertEqual(saved["text"], "Weather observation")
@@ -414,7 +416,7 @@ class SemanticRegressionTests(unittest.TestCase):
         from engram.vault import write_map
         write_map(self.vault)
 
-        default_out = self.server.call_tool("mem_orient", {})
+        default_out = self.server.orient({})
         self.assertFalse(default_out["map_included"])
         self.assertEqual(default_out["map"], "")
         self.assertEqual(default_out["total_active_docs"], 2)
@@ -422,11 +424,11 @@ class SemanticRegressionTests(unittest.TestCase):
         self.assertEqual(default_out["domains"], [{"domain": "life", "active_docs": 1, "overdue_reviews": 0}])
         self.assertIn("map_hint", default_out)
 
-        domain_out = self.server.call_tool("mem_orient", {"domain": "life"})
+        domain_out = self.server.orient({"domain": "life"})
         self.assertTrue(domain_out["map_included"])
         self.assertIn("life/alpha", domain_out["map"])
 
-        full_out = self.server.call_tool("mem_orient", {"include_map": True})
+        full_out = self.server.orient({"include_map": True})
         self.assertTrue(full_out["map_included"])
         self.assertIn("models/core-model", full_out["map"])
         self.assertIn("life/alpha", full_out["map"])
@@ -448,7 +450,7 @@ class SemanticRegressionTests(unittest.TestCase):
         with patch.object(GeminiEmbedder, "embed_batch", fake_embed_batch), patch.object(
             GeminiEmbedder, "embed", return_value=array.array("f", [1.0, 0.0])
         ):
-            info = idx.sync()
+            info = idx.sync(embed_missing=True)
             self.assertEqual(info["embedded_now"], 1)
             self.assertEqual(len(seen_texts), 1)
             self.assertNotIn("Sensitive", seen_texts[0])
@@ -465,7 +467,7 @@ class SemanticRegressionTests(unittest.TestCase):
                     "INSERT INTO embedding_cache VALUES (?, ?, ?, ?)",
                     (priv_hash, idx.embed_config.model, 2, array.array("f", [1.0, 0.0]).tobytes()),
                 )
-            idx.sync(force_rebuild=True)
+            idx.sync(force_rebuild=True, embed_missing=True)
             with contextlib.closing(sqlite3.connect(self.vault / ".index" / "engram.db")) as conn:
                 remaining = {r[0] for r in conn.execute("SELECT content_hash FROM embedding_cache")}
             self.assertNotIn(priv_hash, remaining)
@@ -501,7 +503,7 @@ class SemanticRegressionTests(unittest.TestCase):
             )
         idx = EngramIndex(self.vault, EmbedConfig(model="gemini-embedding-2", dim=2, enabled=True))
         with patch.object(GeminiEmbedder, "embed_batch", side_effect=AssertionError("should reuse cached vector")):
-            info = idx.sync()
+            info = idx.sync(embed_missing=True)
         self.assertEqual(info["embedded_now"], 0)
         self.assertEqual(info["docs"], 1)
         self.assertEqual(idx.recall("Legacy").hits[0].id, "life/legacy")
@@ -510,7 +512,7 @@ class SemanticRegressionTests(unittest.TestCase):
         for i in range(6):
             self.doc(f"bg-{i}", f"Background {i}", "문서 검토 관련 참고 배경 문서")
         cap = self.capture("문서검토 첫 검토 이후 변경 방지 정책을 금주 리뷰하기로 확정함")
-        res = self.server.call_tool("mem_recall", {"query": "문서 검토 첫 검토 이후 변경 방지 정책을 금주 리뷰"})
+        res = self.server.recall({"query": "문서 검토 첫 검토 이후 변경 방지 정책을 금주 리뷰"})
         ids = [h["id"] for h in res["hits"]]
         self.assertIn(cap["capture_id"], ids[:2])
 
@@ -581,7 +583,7 @@ class SemanticRegressionTests(unittest.TestCase):
         (self.vault / "nodes" / "life" / "empty-alias.md").unlink()
         self.doc("alpha", "Alpha summary", "Alpha body")
         write_map(self.vault)
-        orient = self.server.call_tool("mem_orient", {"domain": "   "})
+        orient = self.server.orient({"domain": "   "})
         self.assertFalse(orient["map_included"])
         self.assertEqual(orient["map"], "")
 

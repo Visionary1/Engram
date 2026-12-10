@@ -480,11 +480,46 @@ def open_vault_file(vault_path: Path, path: Path) -> Iterator[BinaryIO]:
             os.close(fd)
 
 
+def _file_stamp(st: os.stat_result) -> str:
+    fields = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
+    return ":".join(map(str, fields))
+
+
+def _exact_entry_spelling(vault: Path, path: Path, fd: int) -> bool:
+    """Keep logical IDs case-sensitive even on filesystems that fold names."""
+    parts = path.relative_to(vault).parts
+    try:
+        if hasattr(fcntl, "F_GETPATH"):
+            raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+            actual = os.fsdecode(raw.partition(b"\0")[0])
+        else:
+            actual = os.readlink(f"/proc/self/fd/{fd}")
+        return Path(actual).parts[-len(parts):] == parts
+    except OSError:
+        # Platforms without descriptor paths can check the canonical directory entries.
+        directory = vault
+        for name in parts:
+            with open_vault_dir(vault, directory) as parent:
+                if name not in os.listdir(parent):
+                    return False
+            directory = directory / name
+        return True
+
+
 def safe_read_text_with_stat(
-    vault_path: Path, path: Path, *, errors: str = "strict",
+    vault_path: Path, path: Path, *, errors: str = "strict", expected_stamp: str | None = None,
+    exact_spelling: bool = False,
 ) -> tuple[str, os.stat_result]:
     with open_vault_file(vault_path, path) as fh:
-        return fh.read().decode("utf-8", errors=errors), os.fstat(fh.fileno())
+        if exact_spelling and not _exact_entry_spelling(vault_path, path, fh.fileno()):
+            raise FileNotFoundError(path)
+        if expected_stamp is not None and _file_stamp(os.fstat(fh.fileno())) != expected_stamp:
+            raise OSError(f"File changed before reading: {path}")
+        data = fh.read()
+        st = os.fstat(fh.fileno())
+        if expected_stamp is not None and _file_stamp(st) != expected_stamp:
+            raise OSError(f"File changed while reading: {path}")
+        return data.decode("utf-8", errors=errors), st
 
 
 def _publish_text(directory_fd: int, name: str, text: str, *, replace: bool) -> os.stat_result:
@@ -517,9 +552,10 @@ def safe_read_text(vault_path: Path, path: Path) -> str:
     return raw
 
 
-def load_doc(vault_path: Path, path: Path) -> DocRecord:
+def load_doc(vault_path: Path, path: Path, *, expected_stamp: str | None = None,
+             exact_spelling: bool = False) -> DocRecord:
     rel = path.relative_to(vault_path)
-    raw, stat = safe_read_text_with_stat(vault_path, path)
+    raw, stat = safe_read_text_with_stat(vault_path, path, expected_stamp=expected_stamp, exact_spelling=exact_spelling)
     meta, body = parse_frontmatter(raw)
     doc_id, scope, domain = doc_id_from_rel_path(rel)
     active_body, history_body = split_active_and_history(body)
@@ -569,7 +605,7 @@ def load_doc(vault_path: Path, path: Path) -> DocRecord:
 
 def walk_vault_entries(
     vault_path: Path, directory: Path, *, recursive: bool = True, include_hidden: bool = False,
-    on_error: Callable[[Path, OSError], None] | None = None,
+    on_error: Callable[[Path, OSError], None] | None = None, readable_suffix: str | None = None,
 ) -> Iterator[tuple[Path, os.stat_result]]:
     """List entries without following links. Report incomplete subtrees at their own path."""
     def failed(path: Path, exc: OSError) -> None:
@@ -579,18 +615,24 @@ def walk_vault_entries(
 
     def visit(fd: int, parent: Path) -> Iterator[tuple[Path, os.stat_result]]:
         try:
-            names = sorted(os.listdir(fd))
+            with os.scandir(fd) as entries:
+                ordered = sorted(entries, key=lambda entry: entry.name)
         except OSError as exc:
             failed(parent, exc)
             return
-        for name in names:
+        for entry in ordered:
+            name = entry.name
             if not include_hidden and name.startswith("."):
                 continue
             path = parent / name
             try:
-                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                st = entry.stat(follow_symlinks=False)
             except OSError as exc:
                 failed(path, exc)
+                continue
+            if (readable_suffix and name.endswith(readable_suffix) and stat_mod.S_ISREG(st.st_mode)
+                    and not os.access(name, os.R_OK, dir_fd=fd, effective_ids=True, follow_symlinks=False)):
+                failed(path, PermissionError(f"Cannot read vault file: {path}"))
                 continue
             yield path, st
             if recursive and stat_mod.S_ISDIR(st.st_mode):
@@ -610,8 +652,8 @@ def walk_vault_entries(
 
 def _scan_paths(
     vault_path: Path, directory: Path, suffix: str, *, recursive: bool,
-) -> tuple[list[Path], list[ScanError]]:
-    paths: list[Path] = []
+) -> tuple[dict[Path, os.stat_result], list[ScanError]]:
+    paths: dict[Path, os.stat_result] = {}
     errors: list[ScanError] = []
 
     def blocked(path: Path, exc: OSError) -> None:
@@ -619,16 +661,33 @@ def _scan_paths(
                                 detail=f"{type(exc).__name__}: {exc}", code="INSPECTION_BLOCKED"))
 
     try:
-        for path, st in walk_vault_entries(vault_path, directory, recursive=recursive, on_error=blocked):
+        for path, st in walk_vault_entries(vault_path, directory, recursive=recursive, on_error=blocked, readable_suffix=suffix):
             if stat_mod.S_ISLNK(st.st_mode):
                 blocked(path, VaultBoundaryError(f"Symlink not allowed inside vault: {path.name}"))
             elif path.name.endswith(suffix) and not stat_mod.S_ISDIR(st.st_mode):
-                paths.append(path)
+                if stat_mod.S_ISREG(st.st_mode):
+                    paths[path] = st
+                else:
+                    blocked(path, OSError(f"Expected regular file inside vault: {path}"))
     except FileNotFoundError:
         pass  # Absent optional buckets contain no records.
     except OSError as exc:
         blocked(directory, exc)
-    return sorted(paths), errors
+    return dict(sorted(paths.items())), errors
+
+
+def scan_index_files(vault_path: Path) -> tuple[dict[str, str], list[ScanError]]:
+    """Stat visible index inputs in the same order used by the full parsers."""
+    files: dict[str, str] = {}
+    errors: list[ScanError] = []
+    for bucket in ("nodes", "models", "archive", "captures/inbox"):
+        capture = bucket == "captures/inbox"
+        paths, blocked = _scan_paths(vault_path, vault_path / bucket, ".json" if capture else ".md",
+                                     recursive=not capture)
+        errors.extend(blocked)
+        for path, st in paths.items():
+            files[path.relative_to(vault_path).as_posix()] = _file_stamp(st)
+    return files, errors
 
 
 def scan_docs_with_errors(vault_path: Path) -> tuple[list[DocRecord], list[ScanError]]:
@@ -652,58 +711,69 @@ def scan_docs(vault_path: Path) -> list[DocRecord]:
     return docs
 
 
+def load_capture(vault_path: Path, path: Path, *, expected_stamp: str | None = None) -> CaptureRecord:
+    raw, stat = safe_read_text_with_stat(vault_path, path, expected_stamp=expected_stamp)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid capture file: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"Capture JSON must be an object, got {type(data).__name__}")
+    text_val = data.get("text")
+    if not isinstance(text_val, str) or not text_val.strip():
+        raise ValueError("Capture missing non-empty string text")
+    rel = path.relative_to(vault_path).as_posix()
+    text = text_val.strip()
+    entities_raw = data.get("entities")
+    if isinstance(entities_raw, list):
+        entities = tuple(str(e).strip() for e in entities_raw if str(e).strip())
+    else:
+        entities = ()
+    capture_id = str(data.get("capture_id") or path.stem)
+    embed_basis = f"{text}\n{' '.join(entities)}".strip()
+    return CaptureRecord(
+        capture_id=capture_id,
+        rel_path=rel,
+        created_at=str(data.get("created_at") or ""),
+        actor=str(data.get("actor") or "unknown"),
+        origin_tier="radar" if data.get("origin_tier") == "radar" else "direct",
+        kind=data.get("kind") if isinstance(data.get("kind"), str) and data.get("kind") in VALID_CAPTURE_KINDS else "fact",
+        domain=str(data["domain"]) if data.get("domain") else None,
+        stakes="high" if data.get("stakes") == "high" else "normal",
+        review_by=str(data["review_by"]) if data.get("review_by") else None,
+        entities=entities,
+        text=text,
+        content_hash=sha256_text(embed_basis),
+        mtime_ns=stat.st_mtime_ns,
+    )
+
+
+def load_index_file(
+    vault_path: Path, rel: str, *, expected_stamp: str | None = None,
+) -> tuple[DocRecord | CaptureRecord | None, ScanError | None]:
+    capture = rel.startswith("captures/inbox/")
+    try:
+        path = vault_path / rel
+        loader = load_capture if capture else load_doc
+        return loader(vault_path, path, expected_stamp=expected_stamp), None
+    except OSError as exc:
+        return None, ScanError(path=rel, detail=f"{type(exc).__name__}: {exc}", code="INSPECTION_BLOCKED")
+    except ValueError as exc:
+        detail = str(exc)
+        if isinstance(exc, UnicodeDecodeError):
+            detail = f"Invalid capture file: {exc}" if capture else f"{type(exc).__name__}: {exc}"
+        return None, ScanError(path=rel, detail=detail, code="BAD_CAPTURE" if capture else "BAD_DOC")
+
+
 def scan_captures_with_errors(vault_path: Path) -> tuple[list[CaptureRecord], list[ScanError]]:
-    json_paths, errors = _scan_paths(vault_path, vault_path / "captures/inbox", ".json", recursive=False)
+    paths, errors = _scan_paths(vault_path, vault_path / "captures/inbox", ".json", recursive=False)
     records: list[CaptureRecord] = []
-    for path in json_paths:
-        rel = path.relative_to(vault_path).as_posix()
-        try:
-            raw, stat = safe_read_text_with_stat(vault_path, path)
-            data = json.loads(raw)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            errors.append(ScanError(path=rel, detail=f"Invalid capture file: {exc}", code="BAD_CAPTURE"))
-            continue
-        except (OSError, PermissionError) as exc:
-            errors.append(ScanError(path=rel, detail=f"{type(exc).__name__}: {exc}", code="INSPECTION_BLOCKED"))
-            continue
-        if not isinstance(data, dict):
-            errors.append(
-                ScanError(
-                    path=rel,
-                    detail=f"Capture JSON must be an object, got {type(data).__name__}",
-                    code="BAD_CAPTURE",
-                )
-            )
-            continue
-        text_val = data.get("text")
-        if not isinstance(text_val, str) or not text_val.strip():
-            errors.append(ScanError(path=rel, detail="Capture missing non-empty string text", code="BAD_CAPTURE"))
-            continue
-        text = text_val.strip()
-        entities_raw = data.get("entities")
-        if isinstance(entities_raw, list):
-            entities = tuple(str(e).strip() for e in entities_raw if str(e).strip())
-        else:
-            entities = ()
-        capture_id = str(data.get("capture_id") or path.stem)
-        embed_basis = f"{text}\n{' '.join(entities)}".strip()
-        records.append(
-            CaptureRecord(
-                capture_id=capture_id,
-                rel_path=rel,
-                created_at=str(data.get("created_at") or ""),
-                actor=str(data.get("actor") or "unknown"),
-                origin_tier="radar" if data.get("origin_tier") == "radar" else "direct",
-                kind=data.get("kind") if isinstance(data.get("kind"), str) and data.get("kind") in VALID_CAPTURE_KINDS else "fact",
-                domain=str(data["domain"]) if data.get("domain") else None,
-                stakes="high" if data.get("stakes") == "high" else "normal",
-                review_by=str(data["review_by"]) if data.get("review_by") else None,
-                entities=entities,
-                text=text,
-                content_hash=sha256_text(embed_basis),
-                mtime_ns=stat.st_mtime_ns,
-            )
-        )
+    for path in paths:
+        record, error = load_index_file(vault_path, path.relative_to(vault_path).as_posix())
+        if error:
+            errors.append(error)
+        elif isinstance(record, CaptureRecord):
+            records.append(record)
     return records, errors
 
 

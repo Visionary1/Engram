@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "reindex":
         idx = EngramIndex(vault_path, embed_cfg)
-        info = idx.sync(force_rebuild=args.rebuild)
+        info = idx.sync(force_rebuild=args.rebuild, embed_missing=True)
         print(json.dumps(info, ensure_ascii=False, indent=2))
         return 1 if info["embed_error"] or info["scan_errors"] else 0
 
@@ -159,10 +159,9 @@ def main(argv: list[str] | None = None) -> int:
 
     server = EngramMCPServer(vault_path, mode=mode, embed_config=embed_cfg, default_actor=args.actor)
     if args.cmd == "orient":
-        res = server.call_tool("mem_orient", {"domain": args.domain, "include_map": args.include_map})
+        res = server.orient({"domain": args.domain, "include_map": args.include_map})
     elif args.cmd == "recall":
-        res = server.call_tool(
-            "mem_recall",
+        res = server.recall(
             {
                 "query": args.query,
                 "domain": args.domain,
@@ -173,10 +172,9 @@ def main(argv: list[str] | None = None) -> int:
             },
         )
     elif args.cmd == "read":
-        res = server.call_tool("mem_read", {"id": args.id, "include_history": args.include_history})
+        res = server.read({"id": args.id, "include_history": args.include_history})
     elif args.cmd == "capture":
-        res = server.call_tool(
-            "mem_capture",
+        res = server.capture(
             {
                 "text": args.text,
                 "kind": args.kind,

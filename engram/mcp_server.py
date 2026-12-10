@@ -9,12 +9,15 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .index import EngramIndex
-from .types import MODE_CAPABILITIES, EmbedConfig, Mode
+from .context import CONTEXT_TOOL, DEFAULT_MAX_BYTES, build_context, compact_json, tool_reply
+from .index import EngramIndex, _connect_ro, _manifest
+from .types import MODE_CAPABILITIES, CaptureRecord, DocRecord, EmbedConfig, Mode, ScanError
 from .vault import (
+    _file_stamp,
+    _scan_paths,
+    load_index_file,
     safe_read_text,
     scan_captures_with_errors,
-    scan_docs_with_errors,
     vault_generation_lock,
     validate_capture_input,
     validate_vault_path,
@@ -35,85 +38,7 @@ def _boolean_arg(args: dict[str, Any], key: str) -> bool:
 def _tool_definitions(mode: Mode) -> list[dict[str, Any]]:
     spec = MODE_CAPABILITIES[mode]
     defs: dict[str, dict[str, Any]] = {
-        "mem_orient": {
-            "name": "mem_orient",
-            "description": (
-                "Load HORIZON.md (core profile, active focus, due items), mental models list, and compact domain counts. "
-                "Full MAP.md is omitted by default to save context; pass domain='<name>' or include_map=true to read MAP entries. "
-                "Call at session start or topic shift."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "domain": {
-                        "type": "string",
-                        "description": "Optional domain section filter (e.g. projects, thinking, life, work, decisions). Automatically includes that domain's MAP entries.",
-                    },
-                    "include_map": {
-                        "type": "boolean",
-                        "description": "Include full MAP.md text (default false; automatically true when domain is specified).",
-                    },
-                },
-                "additionalProperties": False,
-            },
-        },
-        "mem_recall": {
-            "name": "mem_recall",
-            "description": (
-                "Hybrid search across active nodes, mental models, and pending real-time captures "
-                "(exact ID/title/alias match + spacing-agnostic Korean/English FTS5 + bilingual alias expansion + Gemini semantic vectors). "
-                "Defaults to hops=0 for high precision; pass hops=1 or 2 for relational wikilink exploration. "
-                "Excludes archived and superseded history by default."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Search query in Korean or English."},
-                    "domain": {"type": "string", "description": "Optional domain filter."},
-                    "kind": {
-                        "type": "string",
-                        "enum": ["entity", "preference", "decision", "thread", "reference", "model", "fact", "thought"],
-                    },
-                    "include_history": {
-                        "type": "boolean",
-                        "description": "Include archived docs and superseded History sections (default false).",
-                    },
-                    "hops": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 2,
-                        "description": "Optional wikilink graph expansion hops (default 0; use 1-2 for relational exploration).",
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 30,
-                        "description": "Max results (default 8).",
-                    },
-                },
-                "required": ["query"],
-                "additionalProperties": False,
-            },
-        },
-        "mem_read": {
-            "name": "mem_read",
-            "description": (
-                "Read an active canonical node, mental model, or pending capture by its exact ID from MAP.md or mem_recall. "
-                "Archived documents and ## History sections require include_history=true."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string", "description": "Document ID (e.g. projects/api-redesign, models/decision-framework) or capture_id."},
-                    "include_history": {
-                        "type": "boolean",
-                        "description": "Include archived documents and ## History / ## Superseded sections (default false).",
-                    },
-                },
-                "required": ["id"],
-                "additionalProperties": False,
-            },
-        },
+        "mem_context": CONTEXT_TOOL,
     }
 
     if spec.allow_capture:
@@ -234,227 +159,285 @@ class EngramMCPServer:
         self.default_actor = default_actor
         self.index = EngramIndex(vault_path, embed_config, read_only=(mode == "ro"))
 
-    def call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    def call_tool(self, name: str, args: dict[str, Any], *, request_id: Any = None) -> dict[str, Any]:
         if name not in self.spec.tools:
             raise PermissionError(f"Tool '{name}' is not enabled in mode '{self.mode}'")
         validate_vault_path(self.vault_path, self.vault_path)
 
-        if name == "mem_orient":
-            with vault_generation_lock(self.vault_path):
-                horizon_path = self.vault_path / "HORIZON.md"
-                map_path = self.vault_path / "MAP.md"
-                try:
-                    horizon = safe_read_text(self.vault_path, horizon_path)
-                except FileNotFoundError:
-                    horizon = ""
-                try:
-                    map_text = safe_read_text(self.vault_path, map_path)
-                except FileNotFoundError:
-                    map_text = ""
-                raw_domain = args.get("domain")
-                domain = str(raw_domain).strip() or None if raw_domain is not None else None
-                include_map = _boolean_arg(args, "include_map") or bool(domain)
-                models, domains, total_active = _summarize_map(map_text)
-                map_bytes = len(map_text.encode("utf-8"))
-                returned_map = ""
-                if include_map:
-                    returned_map = _filter_map_domain(map_text, str(domain)) if domain else map_text
-                pending, scan_errors = scan_captures_with_errors(self.vault_path)
-                out: dict[str, Any] = {
-                    "vault": self.vault_path.name,
-                    "mode": self.mode,
-                    "pending_count": len(pending),
-                    "total_active_docs": total_active,
-                    "models": models,
-                    "domains": domains,
-                    "map_included": include_map,
-                    "map_bytes": map_bytes,
-                    "scan_errors": [asdict(e) for e in scan_errors],
-                    "horizon": horizon,
-                    "map": returned_map,
-                }
-                if not include_map:
-                    out["map_hint"] = "Pass domain='<name>' or include_map=true to load MAP.md entries."
-                return out
+        if name == "mem_context":
+            return build_context(self, args, request_id=request_id)
+        for key, value in args.items():
+            if key in {"text", "actor", "domain", "kind", "review_by", "stakes"}:
+                if not isinstance(value, str):
+                    raise ValueError(f"{key} must be a string")
+            elif key == "entities":
+                if not isinstance(value, list) or any(not isinstance(e, str) for e in value):
+                    raise ValueError("entities must be an array of strings")
+            elif key != "force":
+                raise ValueError("Unknown capture argument")
+        return self.capture(args)
 
-        if name == "mem_recall":
-            query = str(args.get("query") or "").strip()
-            if not query:
-                raise ValueError("query must not be empty")
-            res = self.index.recall(
-                query,
-                domain=args.get("domain"),
-                kind=args.get("kind"),
-                include_history=_boolean_arg(args, "include_history"),
-                hops=int(args.get("hops", 0)),
-                limit=int(args.get("limit", 8)),
-            )
-            return {
-                "query": res.query,
-                "search_mode": res.search_mode,
-                "embed_model": res.embed_model,
-                "embed_error": res.embed_error,
-                "total_docs": res.total_docs,
-                "pending_captures": res.pending_captures,
-                "hits": [asdict(h) for h in res.hits],
-                "scan_errors": [asdict(e) for e in res.scan_errors],
-            }
+    def orient(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._orient(args, pending_recent=False)
 
-        if name == "mem_read":
-            with vault_generation_lock(self.vault_path):
-                target_id = str(args.get("id") or "").strip().removesuffix(".md")
-                include_history = _boolean_arg(args, "include_history")
-                if not target_id:
-                    raise ValueError("id must not be empty")
-                docs, doc_errors = scan_docs_with_errors(self.vault_path)
-                for doc in docs:
-                    if doc.id == target_id:
-                        if doc.status == "archived" and not include_history:
-                            raise ValueError(
-                                f"Document '{target_id}' is archived; pass include_history=true to read archived history"
-                            )
-                        body = doc.active_body
-                        if include_history and doc.history_body:
-                            body = f"{body}\n\n{doc.history_body}".strip()
-                        return {
-                            "source_type": "doc",
-                            "id": doc.id,
-                            "rel_path": doc.rel_path,
-                            "title": doc.title,
-                            "aliases": list(doc.aliases),
-                            "no_embed": doc.no_embed,
-                            "kind": doc.kind,
-                            "domain": doc.domain,
-                            "summary": doc.summary,
-                            "status": doc.status,
-                            "updated": doc.updated,
-                            "review_by": doc.review_by,
-                            "superseded_by": doc.superseded_by,
-                            "source_ref": doc.source_ref,
-                            "links": list(doc.links),
-                            "has_history": bool(doc.history_body),
-                            "body": body,
-                            "scan_errors": [asdict(e) for e in doc_errors],
-                        }
-                captures, cap_errors = scan_captures_with_errors(self.vault_path)
-                for cap in captures:
-                    if cap.capture_id == target_id:
-                        return {"source_type": "capture", **asdict(cap),
-                                "scan_errors": [asdict(e) for e in (*doc_errors, *cap_errors)]}
-                if doc_errors or cap_errors:
-                    errors = [asdict(e) for e in (*doc_errors, *cap_errors)]
-                    raise OSError(f"Scan incomplete for '{target_id}': {json.dumps(errors, ensure_ascii=False)}")
-                raise FileNotFoundError(f"Memory item not found: {target_id}")
-
-        if name == "mem_capture":
-            text = str(args.get("text") or "")
-            actor = str(args.get("actor") or self.default_actor)
-            kind = args.get("kind") or "fact"
-            domain = args.get("domain")
-            entities = args.get("entities")
-            review_by = args.get("review_by")
-            stakes = args.get("stakes") or "normal"
-            force = _boolean_arg(args, "force")
-
-            validated = validate_capture_input(
-                mode=self.mode,
-                text=text,
-                actor=actor,
-                kind=kind,
-                domain=domain,
-                entities=entities,
-                review_by=review_by,
-                stakes=stakes,
-            )
-
-            dup: dict[str, object] | None = None
-            rec = None
-            with vault_generation_lock(self.vault_path), self.index.capture_lock():
-                if not force:
-                    dup = self.index.check_capture_duplicate(
-                        validated["cleaned_text"],
-                        origin_tier=validated["spec"].origin_tier,
-                        kind=kind,
-                        stakes=validated["effective_stakes"],
-                        domain=validated["clean_domain"],
-                        review_by=review_by,
-                        entities=validated["clean_entities"],
-                    )
-                if dup is None:
-                    rec = write_capture(
-                        self.vault_path,
-                        mode=self.mode,
-                        text=text,
-                        actor=actor,
-                        kind=kind,
-                        domain=domain,
-                        entities=entities,
-                        review_by=review_by,
-                        stakes=stakes,
-                    )
-
-            if dup is not None:
-                related = self.index.find_related_docs(
-                    validated["cleaned_text"],
-                    content_hash=validated["content_hash"],
-                    limit=3,
-                )
-                matched_doc = dup.get("matched_doc")
-                if isinstance(matched_doc, dict) and not any(
-                    r.get("id") == matched_doc.get("id") for r in related
-                ):
-                    related = [matched_doc, *related[:2]]
-                return {
-                    "deduped": True,
-                    "reason": dup["reason"],
-                    "matched_source": dup["matched_source"],
-                    "matched_id": dup["matched_id"],
-                    "cosine": dup["cosine"],
-                    "capture_id": None,
-                    "rel_path": None,
-                    "origin_tier": validated["spec"].origin_tier,
-                    "kind": kind,
-                    "stakes": validated["effective_stakes"],
-                    "indexed_immediately": False,
-                    "embed_error": None,
-                    "index_error": None,
-                    "scan_errors": dup.get("scan_errors", []),
-                    "related_candidates": related,
-                }
-
-            assert rec is not None
-            indexed_immediately = False
-            scan_errors: list[dict[str, str]] = []
-            embed_error: str | None = None
-            index_error: str | None = None
-            related: list[dict[str, object]] = []
+    def _orient(self, args: dict[str, Any], *, pending_recent: bool) -> dict[str, Any]:
+        validate_vault_path(self.vault_path, self.vault_path)
+        with vault_generation_lock(self.vault_path):
+            horizon_path = self.vault_path / "HORIZON.md"
+            map_path = self.vault_path / "MAP.md"
             try:
-                sync_info = self.index.sync()
-                embed_error = sync_info["embed_error"]
-                scan_errors = sync_info["scan_errors"]
-                if scan_errors:
-                    index_error = "Incomplete vault scan; index update deferred"
-                else:
-                    indexed_immediately = True
-                    related = self.index.find_related_docs(rec.text, content_hash=rec.content_hash, limit=3)
-            except (sqlite3.Error, OSError) as exc:
-                index_error = f"{type(exc).__name__}: {exc}"
+                horizon = safe_read_text(self.vault_path, horizon_path)
+            except FileNotFoundError:
+                horizon = ""
+            try:
+                map_text = safe_read_text(self.vault_path, map_path)
+            except FileNotFoundError:
+                map_text = ""
+            raw_domain = args.get("domain")
+            domain = str(raw_domain).strip() or None if raw_domain is not None else None
+            include_map = _boolean_arg(args, "include_map") or bool(domain)
+            models, domains, total_active = _summarize_map(map_text)
+            map_bytes = len(map_text.encode("utf-8"))
+            returned_map = ""
+            if include_map:
+                returned_map = _filter_map_domain(map_text, str(domain)) if domain else map_text
+            pending, scan_errors = scan_captures_with_errors(self.vault_path)
+            out: dict[str, Any] = {
+                "vault": self.vault_path.name,
+                "mode": self.mode,
+                "pending_count": len(pending),
+                "total_active_docs": total_active,
+                "models": models,
+                "domains": domains,
+                "map_included": include_map,
+                "map_bytes": map_bytes,
+                "scan_errors": [asdict(e) for e in scan_errors],
+                "horizon": horizon,
+                "map": returned_map,
+            }
+            if pending_recent:
+                recent = sorted(pending, key=lambda c: (c.created_at, c.capture_id), reverse=True)[:15]
+                out["pending_recent"] = [
+                    {"id": c.capture_id, "created_at": c.created_at[:10], "actor": c.actor,
+                     "kind": c.kind, "domain": c.domain, "summary": " ".join(c.text.split())[:100]}
+                    for c in recent
+                ]
+            if not include_map:
+                out["map_hint"] = "Pass domain='<name>' or include_map=true to load MAP.md entries."
+            return out
 
+    def recall(self, args: dict[str, Any], *, inline_bodies: bool = False) -> dict[str, Any]:
+        validate_vault_path(self.vault_path, self.vault_path)
+        query = str(args.get("query") or "").strip()
+        if not query:
+            raise ValueError("query must not be empty")
+        res = self.index.recall(
+            query,
+            domain=args.get("domain"),
+            kind=args.get("kind"),
+            include_history=_boolean_arg(args, "include_history"),
+            hops=int(args.get("hops", 0)),
+            limit=int(args.get("limit", 8)),
+            inline_bodies=inline_bodies,
+        )
+        hits = [asdict(hit) for hit in res.hits]
+        for hit, body in zip(hits, res.inline_bodies):
+            hit["body"] = body
+        return {
+            **({"inline_search_terms": res.inline_search_terms} if inline_bodies else {}),
+            "query": res.query,
+            "search_mode": res.search_mode,
+            "embed_model": res.embed_model,
+            "embed_error": res.embed_error,
+            "total_docs": res.total_docs,
+            "pending_captures": res.pending_captures,
+            "hits": hits,
+            "scan_errors": [asdict(e) for e in res.scan_errors],
+        }
+
+    def read(self, args: dict[str, Any]) -> dict[str, Any]:
+        validate_vault_path(self.vault_path, self.vault_path)
+        with vault_generation_lock(self.vault_path):
+            target_id = str(args.get("id") or "").strip().removesuffix(".md")
+            include_history = _boolean_arg(args, "include_history")
+            if not target_id:
+                raise ValueError("id must not be empty")
+            try:
+                with _connect_ro(self.vault_path, self.index.db_path) as conn:
+                    manifest = _manifest(conn)
+            except (OSError, sqlite3.Error):
+                manifest = {}  # Cold or unusable cache: inspect each canonical file as before.
+
+            def first_match(buckets: tuple[str, ...]) -> tuple[DocRecord | CaptureRecord | None, list[ScanError]]:
+                first = None
+                errors = []
+                for bucket in buckets:
+                    inbox = bucket == "captures/inbox"
+                    paths, blocked = _scan_paths(self.vault_path, self.vault_path / bucket,
+                                                 ".json" if inbox else ".md", recursive=not inbox)
+                    errors.extend(blocked)
+                    for path, st in paths.items():
+                        rel = path.relative_to(self.vault_path).as_posix()
+                        stamp = _file_stamp(st)
+                        known = manifest.get(rel)
+                        if known and known[0] == stamp and (known[1] != target_id or first is not None):
+                            continue
+                        # A new or changed unrelated file may add a scan error, even after a match.
+                        record, error = load_index_file(self.vault_path, rel, expected_stamp=stamp)
+                        if error:
+                            errors.append(error)
+                        elif first is None and record is not None:
+                            item_id = record.id if isinstance(record, DocRecord) else record.capture_id
+                            if item_id == target_id:
+                                first = record
+                return first, errors
+
+            doc, doc_errors = first_match(("nodes", "models", "archive"))
+            if isinstance(doc, DocRecord):
+                if doc.status == "archived" and not include_history:
+                    raise ValueError(
+                        f"Document '{target_id}' is archived; pass include_history=true to read archived history"
+                    )
+                body = doc.active_body
+                if include_history and doc.history_body:
+                    body = f"{body}\n\n{doc.history_body}".strip()
+                return {
+                    "source_type": "doc",
+                    "id": doc.id,
+                    "rel_path": doc.rel_path,
+                    "title": doc.title,
+                    "aliases": list(doc.aliases),
+                    "no_embed": doc.no_embed,
+                    "kind": doc.kind,
+                    "domain": doc.domain,
+                    "summary": doc.summary,
+                    "status": doc.status,
+                    "updated": doc.updated,
+                    "review_by": doc.review_by,
+                    "superseded_by": doc.superseded_by,
+                    "source_ref": doc.source_ref,
+                    "links": list(doc.links),
+                    "has_history": bool(doc.history_body),
+                    "body": body,
+                    "scan_errors": [asdict(e) for e in doc_errors],
+                }
+            cap, cap_errors = first_match(("captures/inbox",))
+            if isinstance(cap, CaptureRecord):
+                return {"source_type": "capture", **asdict(cap),
+                        "scan_errors": [asdict(e) for e in (*doc_errors, *cap_errors)]}
+            if doc_errors or cap_errors:
+                errors = [asdict(e) for e in (*doc_errors, *cap_errors)]
+                raise OSError(f"Scan incomplete for '{target_id}': {json.dumps(errors, ensure_ascii=False)}")
+            raise FileNotFoundError(f"Memory item not found: {target_id}")
+
+    def capture(self, args: dict[str, Any]) -> dict[str, Any]:
+        validate_vault_path(self.vault_path, self.vault_path)
+        text = str(args.get("text") or "")
+        actor = str(args.get("actor") or self.default_actor)
+        kind = args.get("kind") or "fact"
+        domain = args.get("domain")
+        entities = args.get("entities")
+        review_by = args.get("review_by")
+        stakes = args.get("stakes") or "normal"
+        force = _boolean_arg(args, "force")
+
+        validated = validate_capture_input(
+            mode=self.mode,
+            text=text,
+            actor=actor,
+            kind=kind,
+            domain=domain,
+            entities=entities,
+            review_by=review_by,
+            stakes=stakes,
+        )
+
+        dup: dict[str, object] | None = None
+        rec = None
+        with vault_generation_lock(self.vault_path), self.index.capture_lock():
+            if not force:
+                dup = self.index.check_capture_duplicate(
+                    validated["cleaned_text"],
+                    origin_tier=validated["spec"].origin_tier,
+                    kind=kind,
+                    stakes=validated["effective_stakes"],
+                    domain=validated["clean_domain"],
+                    review_by=review_by,
+                    entities=validated["clean_entities"],
+                )
+            if dup is None:
+                rec = write_capture(
+                    self.vault_path,
+                    mode=self.mode,
+                    text=text,
+                    actor=actor,
+                    kind=kind,
+                    domain=domain,
+                    entities=entities,
+                    review_by=review_by,
+                    stakes=stakes,
+                )
+
+        if dup is not None:
+            related = self.index.find_related_docs(
+                validated["cleaned_text"],
+                content_hash=validated["content_hash"],
+                limit=3,
+            )
+            matched_doc = dup.get("matched_doc")
+            if isinstance(matched_doc, dict) and not any(
+                r.get("id") == matched_doc.get("id") for r in related
+            ):
+                related = [matched_doc, *related[:2]]
             return {
-                "deduped": False,
-                "capture_id": rec.capture_id,
-                "rel_path": rec.rel_path,
-                "origin_tier": rec.origin_tier,
-                "kind": rec.kind,
-                "stakes": rec.stakes,
-                "indexed_immediately": indexed_immediately,
-                "embed_error": embed_error,
-                "index_error": index_error,
-                "scan_errors": scan_errors,
+                "deduped": True,
+                "reason": dup["reason"],
+                "matched_source": dup["matched_source"],
+                "matched_id": dup["matched_id"],
+                "cosine": dup["cosine"],
+                "capture_id": None,
+                "rel_path": None,
+                "origin_tier": validated["spec"].origin_tier,
+                "kind": kind,
+                "stakes": validated["effective_stakes"],
+                "indexed_immediately": False,
+                "embed_error": None,
+                "index_error": None,
+                "scan_errors": dup.get("scan_errors", []),
                 "related_candidates": related,
             }
 
-        raise ValueError(f"Unknown tool: {name}")
+        assert rec is not None
+        indexed_immediately = False
+        scan_errors: list[dict[str, str]] = []
+        embed_error: str | None = None
+        index_error: str | None = None
+        related: list[dict[str, object]] = []
+        try:
+            sync_info = self.index.sync(embed_missing=False)
+            embed_error = sync_info["embed_error"]
+            scan_errors = sync_info["scan_errors"]
+            if scan_errors:
+                index_error = "Incomplete vault scan; index update deferred"
+            else:
+                indexed_immediately = True
+                related = self.index.find_related_docs(rec.text, content_hash=rec.content_hash, limit=3)
+        except (sqlite3.Error, OSError) as exc:
+            index_error = f"{type(exc).__name__}: {exc}"
+
+        return {
+            "deduped": False,
+            "capture_id": rec.capture_id,
+            "rel_path": rec.rel_path,
+            "origin_tier": rec.origin_tier,
+            "kind": rec.kind,
+            "stakes": rec.stakes,
+            "indexed_immediately": indexed_immediately,
+            "embed_error": embed_error,
+            "index_error": index_error,
+            "scan_errors": scan_errors,
+            "related_candidates": related,
+        }
 
     def handle_message(self, msg: object) -> dict[str, Any] | None:
         if not isinstance(msg, dict) or not isinstance(msg.get("method"), str):
@@ -496,34 +479,23 @@ class EngramMCPServer:
                 return {"jsonrpc": "2.0", "id": req_id,
                         "error": {"code": -32602, "message": "Expected object arguments"}}
             try:
-                out = self.call_tool(tool_name, tool_args)
-                return {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "content": [
-                            {"type": "text", "text": json.dumps(out, ensure_ascii=False, indent=2)}
-                        ],
-                        "isError": False,
-                    },
-                }
+                out = self.call_tool(tool_name, tool_args, request_id=req_id)
+                return tool_reply(req_id, out)
             except Exception as exc:
-                return {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": json.dumps(
-                                    {"error": f"{type(exc).__name__}: {exc}"},
-                                    ensure_ascii=False,
-                                ),
-                            }
-                        ],
-                        "isError": True,
-                    },
-                }
+                message = f"{type(exc).__name__}: {exc}"
+                if tool_name == "mem_context":
+                    maximum = tool_args.get("max_bytes", DEFAULT_MAX_BYTES)
+                    if type(maximum) is not int or not 2000 <= maximum <= 32000:
+                        maximum = DEFAULT_MAX_BYTES
+                    reply = tool_reply(req_id, {"error": message[:512]}, error=True)
+                    if len(compact_json(reply).encode()) + 1 <= maximum:
+                        return reply
+                    reply = tool_reply(req_id, {"error": "Context request exceeds the response budget"}, error=True)
+                    if len(compact_json(reply).encode()) + 1 <= maximum:
+                        return reply
+                    return {"jsonrpc": "2.0", "id": None,
+                            "error": {"code": -32600, "message": "Request ID exceeds the response budget"}}
+                return tool_reply(req_id, {"error": message}, error=True)
 
         if req_id is None:
             return None
@@ -534,22 +506,19 @@ class EngramMCPServer:
         }
 
     def serve_stdio(self) -> None:
-        for raw_line in sys.stdin:
+        for raw_line in sys.stdin.buffer:
             line = raw_line.strip()
             if not line:
                 continue
             try:
-                msg = json.loads(line)
-            except json.JSONDecodeError as exc:
+                msg = json.loads(line.decode("utf-8"))
+                resp = self.handle_message(msg)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 resp = {
                     "jsonrpc": "2.0",
                     "id": None,
                     "error": {"code": -32700, "message": f"Parse error: {exc}"},
                 }
-                sys.stdout.write(json.dumps(resp, ensure_ascii=True) + "\n")
-                sys.stdout.flush()
-                continue
-            resp = self.handle_message(msg)
             if resp is not None:
-                sys.stdout.write(json.dumps(resp, ensure_ascii=True) + "\n")
-                sys.stdout.flush()
+                sys.stdout.buffer.write((compact_json(resp) + "\n").encode("utf-8"))
+                sys.stdout.buffer.flush()

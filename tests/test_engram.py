@@ -96,7 +96,7 @@ superseded_by: projects/api-redesign
     def test_rbac_modes_enforce_boundary(self) -> None:
         ro = EngramMCPServer(self.vault, mode="ro", embed_config=EmbedConfig(enabled=False))
         ro_tools = [t["name"] for t in ro.handle_message({"id": 1, "method": "tools/list"})["result"]["tools"]]
-        self.assertEqual(ro_tools, ["mem_orient", "mem_recall", "mem_read"])
+        self.assertEqual(ro_tools, ["mem_context"])
         with self.assertRaises(PermissionError):
             ro.call_tool("mem_capture", {"text": "blocked"})
 
@@ -123,29 +123,29 @@ superseded_by: projects/api-redesign
         rw = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False))
         rw.call_tool("mem_capture", {"text": "공용 회의실 다음 주 예약 필요", "kind": "thread", "domain": "life", "actor": "writer"})
 
-        live = rw.call_tool("mem_recall", {"query": "회의실 예약"})
+        live = rw.recall({"query": "회의실 예약"})
         self.assertEqual(live["search_mode"], "lexical")
         self.assertTrue(any(h["source_type"] == "capture" and h["status"] == "pending" for h in live["hits"]))
 
-        default_hist = rw.call_tool("mem_recall", {"query": "구버전폐기키워드999"})
+        default_hist = rw.recall({"query": "구버전폐기키워드999"})
         self.assertEqual(default_hist["hits"], [])
-        with_hist = rw.call_tool("mem_recall", {"query": "구버전폐기키워드999", "include_history": True})
+        with_hist = rw.recall({"query": "구버전폐기키워드999", "include_history": True})
         self.assertTrue(any(h["id"] == "projects/api-redesign" for h in with_hist["hits"]))
 
-        default_arch = rw.call_tool("mem_recall", {"query": "만료된옛프로젝트알파"})
+        default_arch = rw.recall({"query": "만료된옛프로젝트알파"})
         self.assertEqual(default_arch["hits"], [])
-        with_arch = rw.call_tool("mem_recall", {"query": "만료된옛프로젝트알파", "include_history": True})
+        with_arch = rw.recall({"query": "만료된옛프로젝트알파", "include_history": True})
         self.assertTrue(any(h["id"] == "archive/2026/old-project" for h in with_arch["hits"]))
 
-        doc_no_hist = rw.call_tool("mem_read", {"id": "projects/api-redesign", "include_history": False})
+        doc_no_hist = rw.read({"id": "projects/api-redesign", "include_history": False})
         self.assertNotIn("구버전폐기키워드999", doc_no_hist["body"])
         self.assertTrue(doc_no_hist["has_history"])
-        doc_with_hist = rw.call_tool("mem_read", {"id": "projects/api-redesign", "include_history": True})
+        doc_with_hist = rw.read({"id": "projects/api-redesign", "include_history": True})
         self.assertIn("구버전폐기키워드999", doc_with_hist["body"])
 
     def test_wikilink_graph_expansion_and_special_char_queries(self) -> None:
         rw = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False))
-        res = rw.call_tool("mem_recall", {"query": "통과율 74.2% (API: \"변환기\" - 정상화)", "hops": 1})
+        res = rw.recall({"query": "통과율 74.2% (API: \"변환기\" - 정상화)", "hops": 1})
         hit_ids = [h["id"] for h in res["hits"]]
         self.assertIn("projects/api-redesign", hit_ids)
         self.assertIn("models/decision-framework", hit_ids)
@@ -172,10 +172,10 @@ superseded_by: projects/api-redesign
         with patch.object(GeminiEmbedder, "embed", fake_embed), patch.object(
             GeminiEmbedder, "embed_batch", fake_embed_batch
         ):
-            info1 = idx.sync()
+            info1 = idx.sync(embed_missing=True)
             self.assertEqual(info1["embedded_now"], 3)
             calls.clear()
-            info2 = idx.sync()
+            info2 = idx.sync(embed_missing=True)
             self.assertEqual(info2["embedded_now"], 0)
             self.assertEqual(len(calls), 0)
 
@@ -268,7 +268,7 @@ updated: 2026-12-10
                 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
                 {"jsonrpc": "2.0", "method": "notifications/initialized"},
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "mem_orient", "arguments": {}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "mem_context", "arguments": {}}},
                 {
                     "jsonrpc": "2.0",
                     "id": 4,
@@ -279,7 +279,7 @@ updated: 2026-12-10
                     "jsonrpc": "2.0",
                     "id": 5,
                     "method": "tools/call",
-                    "params": {"name": "mem_recall", "arguments": {"query": "마일스톤"}},
+                    "params": {"name": "mem_context", "arguments": {"query": "마일스톤"}},
                 },
             ]
             stdin_payload = "\n".join(json.dumps(m, ensure_ascii=False) for m in messages) + "\n"
@@ -305,23 +305,23 @@ updated: 2026-12-10
         path = self.vault / "nodes/projects/api-redesign.md"
         path.write_bytes(b"\xff")
         with self.assertRaisesRegex(OSError, "BAD_DOC") as failure:
-            server.call_tool("mem_read", args)
+            server.read(args)
         self.assertNotIsInstance(failure.exception, FileNotFoundError)
-        found = server.call_tool("mem_read", {"id": "models/decision-framework"})
+        found = server.read({"id": "models/decision-framework"})
         self.assertEqual(found["source_type"], "doc")
         self.assertEqual([(e["code"], e["path"]) for e in found["scan_errors"]],
                          [("BAD_DOC", "nodes/projects/api-redesign.md")])
         path.unlink()
         with self.assertRaises(FileNotFoundError):
-            server.call_tool("mem_read", args)
+            server.read(args)
 
     def test_graph_expansion_respects_domain_and_kind_filters(self) -> None:
         rw = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False))
-        by_domain = rw.call_tool("mem_recall", {"query": "통과율", "domain": "projects", "hops": 1})
+        by_domain = rw.recall({"query": "통과율", "domain": "projects", "hops": 1})
         self.assertTrue(by_domain["hits"])
         self.assertTrue(all(h["domain"] == "projects" for h in by_domain["hits"]))
 
-        by_kind = rw.call_tool("mem_recall", {"query": "통과율", "kind": "decision", "hops": 1})
+        by_kind = rw.recall({"query": "통과율", "kind": "decision", "hops": 1})
         self.assertTrue(by_kind["hits"])
         self.assertTrue(all(h["kind"] == "decision" for h in by_kind["hits"]))
 
@@ -341,9 +341,9 @@ updated: 2026-12-10
         missing = Path(self.tmp.name) / "does-not-exist"
         ro = EngramMCPServer(missing, mode="ro", embed_config=EmbedConfig(enabled=False))
         with self.assertRaises(FileNotFoundError):
-            ro.call_tool("mem_orient", {})
+            ro.orient({})
         with self.assertRaises(FileNotFoundError):
-            ro.call_tool("mem_recall", {"query": "test"})
+            ro.recall({"query": "test"})
         self.assertFalse(missing.exists())
 
     def test_symlink_escape_is_ignored_by_scan_and_flagged_by_lint(self) -> None:
@@ -352,7 +352,7 @@ updated: 2026-12-10
         link_path = self.vault / "nodes" / "life" / "escaped.md"
         link_path.symlink_to(outside)
         rw = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False))
-        res = rw.call_tool("mem_recall", {"query": "TOPSECRETTOKEN"})
+        res = rw.recall({"query": "TOPSECRETTOKEN"})
         self.assertEqual(res["hits"], [])
         issues = lint_vault(self.vault, today="2026-12-10")
         self.assertTrue(any(i.code == "SYMLINK_ESCAPE" for i in issues))
@@ -537,20 +537,20 @@ updated: 2026-12-10
         cfg = EmbedConfig(model="gemini-embedding-2", dim=4, enabled=True)
         with patch.object(GeminiEmbedder, "embed_batch", fake_embed_batch):
             idx = EngramIndex(self.vault, cfg)
-            idx.sync()
+            idx.sync(embed_missing=True)
             issues = lint_vault(self.vault, today="2026-12-10")
             dups = [i for i in issues if i.code == "NEAR_DUPLICATE"]
             self.assertEqual(len(dups), 1)
             self.assertIn("projects/api-dup", dups[0].message + dups[0].path)
 
-            # Now test mem_capture returns related_candidates with only 1 embed call (for capture sync, 0 extra)
+            # Capture returns lexical candidates without embedding requests.
             calls.clear()
             rw = EngramMCPServer(self.vault, mode="rw", embed_config=cfg)
             cap_res = rw.call_tool(
                 "mem_capture",
                 {"text": "아틀라스 변환기 규율 업데이트 확인", "kind": "fact", "domain": "projects", "actor": "researcher"},
             )
-            self.assertEqual(len(calls), 1)
+            self.assertEqual(len(calls), 0)
             cand_ids = [c["id"] for c in cap_res["related_candidates"]]
             self.assertIn("projects/api-redesign", cand_ids)
 
@@ -600,7 +600,7 @@ updated: 2026-12-10
 
         cfg = EmbedConfig(model="gemini-embedding-2", dim=4, enabled=True)
         with patch.object(GeminiEmbedder, "embed_batch", fake_embed_batch):
-            EngramIndex(self.vault, cfg).sync()
+            EngramIndex(self.vault, cfg).sync(embed_missing=True)
 
         index_dir = self.vault / ".index"
         db_file = index_dir / "engram.db"
@@ -646,19 +646,19 @@ updated: 2026-12-10
 
         cfg = EmbedConfig(model="gemini-embedding-2", dim=4, enabled=True)
         with patch.object(GeminiEmbedder, "embed_batch", fake_embed_batch):
-            EngramIndex(self.vault, cfg).sync()
+            EngramIndex(self.vault, cfg).sync(embed_missing=True)
             calls.clear()
 
             rw = EngramMCPServer(self.vault, mode="rw", embed_config=cfg)
 
-            # 1) First capture passes with 1 embed call during sync
+            # 1) First capture is indexed locally without an embedding request.
             c1 = rw.call_tool(
                 "mem_capture",
                 {"text": "예제 팀은 4월 12일 발표 예정이며 표 형식을 선호한다.", "kind": "preference", "domain": "life"},
             )
             self.assertFalse(c1["deduped"])
             self.assertIsNotNone(c1["capture_id"])
-            self.assertEqual(len(calls), 1)
+            self.assertEqual(len(calls), 0)
             self.assertEqual(len(list((self.vault / "captures" / "inbox").glob("*.json"))), 1)
 
             # A leading ASCII sign is literal in free input, including before Korean prose.
@@ -883,13 +883,13 @@ updated: 2026-12-10
         self.assertFalse(db_file.exists())
 
         ro = EngramMCPServer(self.vault, mode="ro", embed_config=EmbedConfig(enabled=False))
-        res = ro.call_tool("mem_recall", {"query": "변환기"})
+        res = ro.recall({"query": "변환기"})
         self.assertFalse(db_file.exists(), "ro mem_recall must never create engram.db on disk")
         self.assertTrue(any(h["id"] == "projects/api-redesign" for h in res["hits"]))
 
         index_dir.chmod(0o555)
         try:
-            res_ro_dir = ro.call_tool("mem_recall", {"query": "변환기"})
+            res_ro_dir = ro.recall({"query": "변환기"})
             self.assertTrue(any(h["id"] == "projects/api-redesign" for h in res_ro_dir["hits"]))
         finally:
             index_dir.chmod(0o755)
@@ -906,7 +906,7 @@ updated: 2026-12-10
         horizon.symlink_to(outside_md)
         ro = EngramMCPServer(self.vault, mode="ro", embed_config=EmbedConfig(enabled=False))
         with self.assertRaises(PermissionError):
-            ro.call_tool("mem_orient", {})
+            ro.orient({})
         issues = lint_vault(self.vault, today="2026-12-10")
         self.assertTrue(any(i.code == "SYMLINK_ESCAPE" and i.path == "HORIZON.md" for i in issues))
         horizon.unlink()
@@ -993,13 +993,14 @@ updated: 2026-12-10
 
         cfg = EmbedConfig(model="gemini-embedding-2", dim=4, enabled=True)
         with patch.object(GeminiEmbedder, "embed_batch", slow_embed_batch):
-            EngramIndex(self.vault, cfg).sync()
+            EngramIndex(self.vault, cfg).sync(embed_missing=True)
             srv1 = EngramMCPServer(self.vault, mode="rw", embed_config=cfg)
             srv2 = EngramMCPServer(self.vault, mode="rw", embed_config=cfg)
             res1_holder: list[dict[str, object]] = []
 
             def run_first() -> None:
                 res1_holder.append(srv1.call_tool("mem_capture", {"text": "slow-capture-one", "kind": "fact"}))
+                srv1.index.sync(embed_missing=True)
 
             t1 = threading.Thread(target=run_first)
             t1.start()
@@ -1045,7 +1046,7 @@ updated: 2026-12-10
         # 4) Concurrent syncs serialize scan + DB update so an older sync cannot wipe a newer capture (M1)
         from engram import index as index_mod
 
-        real_scan_caps = index_mod.scan_captures_with_errors
+        real_scan_files = index_mod.scan_index_files
         sync1_entered = threading.Event()
         release_sync1 = threading.Event()
         first_call_flag = [True]
@@ -1055,9 +1056,9 @@ updated: 2026-12-10
                 first_call_flag[0] = False
                 sync1_entered.set()
                 release_sync1.wait(timeout=3.0)
-            return real_scan_caps(vp)
+            return real_scan_files(vp)
 
-        with patch.object(index_mod, "scan_captures_with_errors", side_effect=slow_first_scan):
+        with patch.object(index_mod, "scan_index_files", side_effect=slow_first_scan):
             t_sync1 = threading.Thread(target=lambda: EngramIndex(self.vault, EmbedConfig(enabled=False)).sync())
             t_sync1.start()
             self.assertTrue(sync1_entered.wait(timeout=3.0))
@@ -1089,13 +1090,13 @@ updated: 2026-12-10
         write_map(self.vault)
 
         rw = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False))
-        res = rw.call_tool("mem_recall", {"query": "공통토큰알파", "domain": "planning", "hops": 0})
+        res = rw.recall({"query": "공통토큰알파", "domain": "planning", "hops": 0})
         self.assertEqual([h["id"] for h in res["hits"]], ["planning/needle"])
 
         # Archived direct mem_read requires include_history=True
         with self.assertRaises(ValueError):
-            rw.call_tool("mem_read", {"id": "archive/2026/old-project"})
-        arch_ok = rw.call_tool("mem_read", {"id": "archive/2026/old-project", "include_history": True})
+            rw.read({"id": "archive/2026/old-project"})
+        arch_ok = rw.read({"id": "archive/2026/old-project", "include_history": True})
         self.assertEqual(arch_ok["status"], "archived")
         self.assertIn("만료된옛프로젝트알파", arch_ok["body"])
 
@@ -1115,7 +1116,7 @@ updated: 2026-12-10
 
         cfg = EmbedConfig(model="gemini-embedding-2", dim=4, enabled=True)
         with patch.object(GeminiEmbedder, "embed_batch", fake_embed_batch):
-            EngramIndex(self.vault, cfg).sync()
+            EngramIndex(self.vault, cfg).sync(embed_missing=True)
 
         # Inject 5 stale old-model rows + 1 corrupted odd-length BLOB row
         with contextlib.closing(sqlite3.connect(self.vault / ".index" / "engram.db")) as conn:
@@ -1161,7 +1162,7 @@ updated: 2026-12-10
         self.assertEqual(idx.find_related_docs("변환기"), [])
         ro = EngramMCPServer(self.vault, mode="ro", embed_config=EmbedConfig(model="gemini-embedding-2", dim=4, enabled=True))
         with patch.object(GeminiEmbedder, "embed", return_value=normalize_vector([1.0, 0.0, 0.0, 0.0])):
-            res_empty = ro.call_tool("mem_recall", {"query": "변환기"})
+            res_empty = ro.recall({"query": "변환기"})
         self.assertTrue(any(h["id"] == "projects/api-redesign" for h in res_empty["hits"]))
         empty_db.unlink()
 
@@ -1398,7 +1399,7 @@ updated: 2026-12-10
                 idx = EngramIndex(self.vault, EmbedConfig(enabled=True, dim=2))
                 with patch.object(GeminiEmbedder, "embed_batch",
                                   side_effect=lambda texts, **kw: [array.array("f", [1, 0]) for _ in texts]) as batch:
-                    idx.sync(force_rebuild=True)
+                    idx.sync(force_rebuild=True, embed_missing=True)
                 submitted = [text for call in batch.call_args_list for text in call.args[0]]
                 if blocked:
                     self.assertFalse(any("Policy probe" in text for text in submitted))
@@ -1412,6 +1413,8 @@ updated: 2026-12-10
                           side_effect=lambda texts, **kw: [array.array("f", [1, 0]) for _ in texts]) as batch, \
              patch.object(GeminiEmbedder, "embed", return_value=array.array("f", [1, 0])) as query:
             index.recall("IndependentQueryMarker")
+            batch.assert_not_called()
+            index.sync(embed_missing=True)
         texts = [text for call in batch.call_args_list for text in call.args[0]]
         self.assertIn("IndependentCaptureMarker", texts)
         self.assertFalse(any("PrivateDoc" in text for text in texts))
@@ -1439,7 +1442,7 @@ updated: 2026-12-10
         self.assertIn("life/normal-active", [h.id for h in nfd_doc_res.hits])
         self.assertIn("문서검토 개편 핵심 결론", nfd_doc_res.hits[0].snippet)
 
-    def test_schema_v2_to_v3_upgrade_preserves_embedding_cache(self):
+    def test_legacy_schema_upgrade_preserves_embedding_cache(self):
         import sqlite3
         _write_doc(self.vault, "nodes/life/v2-doc.md", "---\ntitle: LegacyV2\n---\nCurrent\n## History\nDoc Review")
         idx = EngramIndex(self.vault)
@@ -1467,7 +1470,7 @@ updated: 2026-12-10
         try:
             ver = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()[0]
             cached = conn.execute("SELECT content_hash FROM embedding_cache WHERE content_hash = 'deadbeef'").fetchone()
-            self.assertEqual(ver, "3")
+            self.assertEqual(ver, "4")
             self.assertIsNotNone(cached)
         finally:
             conn.close()
@@ -1508,7 +1511,7 @@ updated: 2026-12-10
     def test_stdio_invalid_message_does_not_interrupt_next_request(self):
         messages = [None, {"method": "initialize", "params": ["wrong"], "id": 1},
                     {"method": "tools/call", "params": {"arguments": []}, "id": 2},
-                    {"method": "tools/call", "params": {"name": "mem_orient"}},
+                    {"method": "tools/call", "params": {"name": "mem_context"}},
                     {"method": "ping", "id": 3}]
         proc = subprocess.run([sys.executable, "-B", "-m", "engram", "--vault", str(self.vault),
                                "--no-embed", "mcp"], text=True, capture_output=True, check=True,
@@ -1519,9 +1522,9 @@ updated: 2026-12-10
 
     def test_false_text_cannot_enable_boolean_options(self):
         server = EngramMCPServer(self.vault, embed_config=EmbedConfig(enabled=False))
-        for tool, args in [("mem_orient", {"include_map": "false"}),
-                           ("mem_read", {"id": "test", "include_history": "false"}),
-                           ("mem_recall", {"query": "test", "include_history": 1}),
+        for tool, args in [("mem_context", {"include_map": "false"}),
+                           ("mem_context", {"ids": ["test"], "include_history": "false"}),
+                           ("mem_context", {"query": "test", "include_history": 1}),
                            ("mem_capture", {"text": "new", "force": "false"})]:
             with self.subTest(tool=tool), self.assertRaisesRegex(ValueError, "boolean"):
                 server.call_tool(tool, args)

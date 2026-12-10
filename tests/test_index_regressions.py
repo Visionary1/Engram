@@ -57,9 +57,9 @@ class IndexRegressionTests(unittest.TestCase):
         self.assertEqual(self.files(), previous)
         for mode in ("ro", "rw"):
             server = EngramMCPServer(self.vault, mode=mode, embed_config=EmbedConfig(enabled=False))
-            result = server.call_tool("mem_recall", {"query": "amber"})
+            result = server.recall({"query": "amber"})
             self.assertEqual({e["path"] for e in result["scan_errors"]}, errors)
-            orient = server.call_tool("mem_orient", {})
+            orient = server.orient({})
             self.assertEqual([e["path"] for e in orient["scan_errors"]], ["captures/inbox/bad.json"])
 
     def test_failed_rebuild_keeps_last_good_database_and_removes_staging_files(self):
@@ -95,8 +95,7 @@ class IndexRegressionTests(unittest.TestCase):
 
     def test_partial_first_sync_serves_current_data_without_publishing_a_database(self):
         (self.vault / "captures/inbox/bad.json").write_text("{")
-        result = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False)).call_tool(
-            "mem_recall", {"query": "amber"}
+        result = EngramMCPServer(self.vault, mode="rw", embed_config=EmbedConfig(enabled=False)).recall({"query": "amber"}
         )
         self.assertEqual([hit["id"] for hit in result["hits"]], ["life/note"])
         self.assertEqual([err["path"] for err in result["scan_errors"]], ["captures/inbox/bad.json"])
@@ -107,7 +106,7 @@ class IndexRegressionTests(unittest.TestCase):
         idx = EngramIndex(self.vault, cfg)
         vector = array.array("f", [1.0, 0.0])
         with patch.object(idx.embedder, "embed_batch", return_value=[vector]):
-            self.assertEqual(idx.sync()["embedded_now"], 1)
+            self.assertEqual(idx.sync(embed_missing=True)["embedded_now"], 1)
         with contextlib.closing(sqlite3.connect(self.db)) as conn:
             h = conn.execute("SELECT content_hash FROM docs WHERE id = 'life/note'").fetchone()[0]
             with conn:
@@ -120,7 +119,7 @@ class IndexRegressionTests(unittest.TestCase):
 
         self.doc.with_name("another.md").write_text(self.doc.read_text().replace("amber", "jade"))
         with patch.object(idx.embedder, "embed_batch", side_effect=EmbeddingError(None, "offline")) as embed:
-            info = idx.sync(force_rebuild=True)
+            info = idx.sync(force_rebuild=True, embed_missing=True)
         self.assertEqual(info["embed_error"], "offline")
         self.assertEqual(info["embedded_now"], 0)
         self.assertEqual(len(embed.call_args.args[0]), 1)
@@ -334,7 +333,7 @@ os._exit(0)
         write_map(self.vault)
         vector = array.array("f", [1.0, 0.0])
         with patch.object(GeminiEmbedder, "embed_batch", side_effect=lambda texts, **kw: [vector] * len(texts)):
-            EngramIndex(self.vault, cfg).sync()
+            EngramIndex(self.vault, cfg).sync(embed_missing=True)
 
         ro = EngramIndex(self.vault, cfg, read_only=True)
         with patch.object(GeminiEmbedder, "embed", return_value=vector):
@@ -397,9 +396,11 @@ os._exit(0)
             return [vector] * len(texts)
 
         with patch("engram.index.sqlite3.connect", side_effect=connect), patch.object(idx.embedder, "embed_batch", side_effect=embed):
-            self.assertEqual(idx.sync()["embedded_now"], 1)
+            self.assertEqual(idx.sync(embed_missing=True)["embedded_now"], 1)
         self.assertEqual(network_unlocked, [True])
-        self.assertEqual(cache_write_locked, [True])
+        # SQLite traces the containing INSERT once more for each triggered statement.
+        self.assertTrue(cache_write_locked)
+        self.assertTrue(all(cache_write_locked))
 
     def test_embedding_result_cannot_write_while_migration_requires_recovery(self):
         idx = EngramIndex(self.vault, EmbedConfig(model="test", dim=2, enabled=True))
@@ -411,5 +412,5 @@ os._exit(0)
             return [array.array("f", [1.0, 0.0]) for _ in texts]
 
         with patch.object(idx.embedder, "embed_batch", side_effect=embed), self.assertRaises(MigrationRecoveryRequired):
-            idx.sync()
+            idx.sync(embed_missing=True)
         self.assertEqual(self.files(), previous)
