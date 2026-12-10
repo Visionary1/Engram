@@ -1,0 +1,195 @@
+# Engram
+
+[한국어](README.md)
+
+With Engram, one AI agent can look up a decision you made with another yesterday. They share a memory vault on your computer. Long-lived notes are Markdown files, and Git keeps their history.
+
+## Why do AI agents need a memory system?
+
+If you work with AI regularly, two problems show up fast.
+
+- You agree on a rule, preference, or project decision yesterday, and a brand-new chat forgets it today.
+- Once you run more than one AI agent (a coding assistant, a research helper, a daily planner), their memories drift apart or they edit the same note files at the same time and clobber each other's work.
+
+An **AI memory system** is a shared notebook that agents consult before starting work. In Engram, each agent leaves a short record. One designated writer checks the evidence and updates the canonical note, the document future sessions will consult.
+
+## How Engram works at a glance
+
+```mermaid
+flowchart LR
+    agents["AI Agents"] --> mcp["MCP Server (ro / capture / rw)"]
+    mcp --> inbox["Append-only Inbox (captures/inbox/)"]
+    inbox --> idx["SQLite Index (.index/engram.db)"]
+    inbox --> writer["1 Dreaming Writer (Overnight)"]
+    writer --> vault["Canonical Markdown in Git (nodes/, models/)"]
+    vault --> idx
+    idx --> mcp
+    idx -.-> embed["Optional Gemini embeddings"]
+```
+
+The lifecycle stays deliberately simple:
+
+1. **Capture a fact during work.** Each new record gets its own JSON file in `captures/inbox/`.
+2. **Search before consolidation.** Engram updates the search index after saving a capture. If the update is deferred, the capture result reports the reason in `index_error`.
+3. **Update the canonical notes on a schedule.** One designated writer checks the inbox, updates `nodes/` and `models/`, and commits the changes to Git. This routine is called Dreaming. The templates below help you set up the writer and schedule.
+
+## Six ways agents share memory
+
+### 1. Agents can record facts without editing the same note
+
+Two agents can record different decisions from the same meeting. Each writes a separate file. The writer checks both records before editing the canonical note.
+
+### 2. People can read the source and inspect its history
+
+Open a canonical note in a text editor. Compare or restore committed revisions with Git. SQLite holds the search index in `.index/engram.db`. The canonical documents and pending captures are the inputs for rebuilding it.
+
+### 3. Give each agent the tools it needs
+
+MCP is a protocol through which an agent asks a local program to perform a task. Start the Engram MCP server in one of three modes:
+
+- `ro`: read and search.
+- `capture`: read, search and add ordinary captures.
+- `rw`: also add decisions (`decision`) and high-stakes records (`stakes: high`).
+
+These settings govern the MCP tools. Configure separate filesystem access in the host so only the designated writer can edit canonical notes.
+
+### 4. Find records due for review
+
+Active decisions and open threads require a review date (`review_by`). Run `lint` to check for:
+
+- Overdue or missing required dates, broken internal links and malformed notes.
+- Active notes without a review date whose last update was more than 90 days ago, or more than 180 days for model notes.
+- Overlong summaries, a `HORIZON.md` longer than 60 lines, and potential duplicates among documents with comparable embeddings.
+
+A `stakes: high` capture retains its importance marker. The designated writer can flag a decision for human review during consolidation.
+
+### 5. Read the overview before opening individual notes
+
+1. Use `orient` to read the current overview in `HORIZON.md`, the list of model notes holding reusable ways of thinking, and document counts by domain.
+2. When you need a topic's contents, use `orient --domain projects` to see its section of `MAP.md`.
+3. Use `recall` to find relevant records.
+4. Pass a result's ID to `read` to open it.
+
+Search uses words and three-character sequences (trigrams), accounts for differences in spacing, and can match Korean and English names when a document lists them as aliases. Optional embeddings add a ranking by meaning. Reciprocal rank fusion (RRF) combines the ranks from the result lists. Use `--hops 1` with `recall` to follow a document link one step.
+
+### 6. Search locally and verify backups by restoring them
+
+With `--no-embed`, search works without an external account or network connection. The backup tool restores the Git repositories and pending captures to a temporary directory, then checks the indexes and documents before publishing the new backup.
+
+## How Engram compares
+
+| Memory approach | Where you look for a record | How you manage changes and aging information |
+| :--- | :--- | :--- |
+| Platform memory | The service's memory view or conversation | Inspection, editing and export depend on the service. |
+| Vector retrieval | Document passages ranked by similarity to a query | Source retention, versioning and review dates depend on the implementation. |
+| Agents edit Markdown directly | Notes in a shared folder | Git can keep revisions. Editors need their own rules for concurrent changes. |
+| Engram | Search covers the inbox and the canonical Git notes | Agents append captures, one writer merges them, and `lint` checks review dates. |
+
+## Where Engram fits
+
+Engram suits one workstation where several agents share notes and a person wants to inspect what they remember. Real-time collaborative editing across devices requires a separate synchronization tool.
+
+## Five-minute quickstart
+
+Use macOS or Linux with **Python 3.11 or later**, **Git**, and **SQLite built with FTS5 and the trigram tokenizer**. Pip may download build tools during installation. The installed engine needs only the Python standard library at runtime. From the repository root:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+VAULT="$HOME/Memory/engram-demo"
+engram --vault "$VAULT" --no-embed init --domains projects
+engram --vault "$VAULT" --no-embed capture "Review the API draft on Friday" --domain projects
+engram --vault "$VAULT" --no-embed recall "API draft"
+engram --vault "$VAULT" --no-embed build-map
+engram --vault "$VAULT" --no-embed lint
+```
+
+Look for the sentence you captured in the `recall` output. `build-map` generates the canonical directory (`MAP.md`), and `lint` checks vault integrity (returning exit code `1` on errors). Pending captures are searchable immediately, even before Dreaming consolidates them.
+
+Run the following command to rebuild the SQLite index (`.index/engram.db`) from your notes and pending captures. It reuses valid cached embeddings.
+
+```sh
+engram --vault "$VAULT" --no-embed reindex --rebuild
+```
+
+## Search by meaning with optional embeddings
+
+Semantic vector search helps match conceptually related notes even when exact wording differs. The default configuration attempts Gemini embeddings. If a key is available, ordinary capture and recall operations can send document text, pending captures and queries to Gemini. To stop Engram from sending embedding requests to Gemini, set `--no-embed` on capture, reindex and search commands and in each MCP server launch. The requesting AI app still receives tool results. Its settings determine what it shares with its model.
+
+### 1. Start immediately without embeddings
+Place the global `--no-embed` option before the subcommand in CLI and MCP arguments to search locally without an API key. Word search, trigram matching, spacing-agnostic lookup, bilingual alias expansion, and wikilink graph traversal (`--hops`) all work without any external service.
+
+### 2. Built-in adapter targets the Gemini API
+The current built-in adapter (`engram/embeddings.py`, `GeminiEmbedder`) connects to the Google Gemini API. Supply `GEMINI_API_KEY` through your secret manager or pass a key file with the global `--api-key-file` option, and verify against a sample vault first:
+
+```sh
+engram --vault "$VAULT" check-embed
+engram --vault "$VAULT" reindex
+engram --vault "$VAULT" recall "API review schedule"
+```
+
+You can override the model and dimensions with the global `--embed-model` and `--embed-dim` flags. Note that enabling embeddings can send vault content and search queries to Gemini. Mark individual sensitive notes with `no_embed: true` in frontmatter to opt them out, or use `--no-embed` to exclude standalone captures and queries from Gemini embedding requests as well.
+
+### 3. Switching to OpenAI, local Ollama, or another provider
+Gemini is the adapter included with Engram. Using OpenAI or Ollama requires a source change. An adapter turns text into a numeric vector that search can compare.
+
+1. Use `GeminiEmbedder` in `engram/embeddings.py` as the reference for an adapter that accepts `EmbedConfig`. Implement `embed(text)` for a query and `embed_batch(texts, *, batch_size=20)` for records. Return one vector per input in input order. Check the dimension and reject non-finite or zero-norm vectors. Normalize with `normalize_vector` and return `array.array("f")` values. Raise `EmbeddingError` on request failure.
+2. Connect the new class where `EngramIndex` constructs its adapter in `engram/index.py`. The `check-embed` diagnostic separately constructs an adapter in `engram/cli.py` and calls `api_key()`, `list_embedding_models()` and `embed(text)`. To support that command too, wire it to the new provider's authentication and model lookup.
+3. The cache key is `(content_hash, model, dim)`. It has no separate provider field. Use a distinct model identifier for each provider and model revision, map it to the actual model name in your adapter, and run `reindex` with matching `--embed-model` and `--embed-dim` options. Reusing an identifier and dimension can select vectors from the previous provider.
+
+## Connect an MCP client
+
+MCP (Model Context Protocol) lets an AI agent invoke tools in a local process without giving it raw access to your files. Replace both absolute paths below with your virtual environment executable and vault path.
+
+Pick `--mode` according to each agent's role (`ro`, `capture`, or `rw`). Canonical Markdown edits remain with the separate Dreaming writer that has filesystem access.
+
+**OpenBot** accepts these fields for a local MCP server:
+
+```json
+{
+  "name": "engram",
+  "transport": "stdio",
+  "command": "/absolute/path/to/.venv/bin/engram",
+  "args": ["--vault", "/absolute/path/to/vault", "--mode", "capture", "--no-embed", "mcp"]
+}
+```
+
+**Codex** reads this table in its user configuration file, `config.toml`. [Codex MCP configuration](https://developers.openai.com/codex/mcp/)
+
+```toml
+[mcp_servers.engram]
+command = "/absolute/path/to/.venv/bin/engram"
+args = ["--vault", "/absolute/path/to/vault", "--mode", "capture", "--no-embed", "mcp"]
+```
+
+**Claude Desktop** uses `claude_desktop_config.json`, and **Cursor** uses the project file `.cursor/mcp.json`. Both accept the following JSON. Call `mem_orient` after connecting to verify the vault. [Claude Desktop setup](https://py.sdk.modelcontextprotocol.io/get-started/real-host/) / [Cursor setup](https://cursor.com/guides/coding-agent-mcp)
+
+```json
+{
+  "mcpServers": {
+    "engram": {
+      "command": "/absolute/path/to/.venv/bin/engram",
+      "args": ["--vault", "/absolute/path/to/vault", "--mode", "capture", "--no-embed", "mcp"]
+    }
+  }
+}
+```
+
+## Daily operations: rules, consolidation, and backups
+
+Three ready-to-use templates are included to run Engram smoothly in daily practice:
+
+- **Agent memory rules**: Add the [memory rules](templates/agent-memory-rules.md) to your agents' instructions so they orient before acting and capture lasting facts cleanly.
+- **Daily consolidation (Dreaming)**: Give one designated writer the [daily Dreaming prompt](templates/dreaming-routine-prompt.md) and schedule it in your preferred runner.
+- **Restore-verified backups**: The [backup example](templates/backup-example.sh) targets three Git repositories under `ENGRAM_MEMORY_ROOT`: `personal`, `work`, and a trusted engine checkout named `.engram`. Make an initial commit in each and commit all changes except pending captures, then set a separate `ENGRAM_BACKUP_ROOT` and run the script. It restores into a temporary directory and checks both vaults before publishing the backup.
+
+## Tests and license
+
+Run the test suite from the repository root as a regular user:
+
+```sh
+python3 -m unittest discover -s tests
+```
+
+Licensed under the [MIT license](LICENSE).

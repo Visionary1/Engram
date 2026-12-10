@@ -1,0 +1,926 @@
+from __future__ import annotations
+
+import datetime as dt
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import re
+import stat as stat_mod
+import secrets
+import subprocess
+import tempfile
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from .types import (
+    MODE_CAPABILITIES,
+    VALID_CAPTURE_KINDS,
+    VALID_MODES,
+    VALID_STAKES,
+    CaptureKind,
+    CaptureRecord,
+    DocRecord,
+    Mode,
+    ScanError,
+    Stakes,
+)
+
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+WIKILINK_RE = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]")
+HISTORY_HEADING_RE = re.compile(r"^##\s+(?:History|Superseded)\b", re.IGNORECASE)
+LEVEL2_HEADING_RE = re.compile(r"^##\s+")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|\x7e{3,})(.*)$")
+QUOTE_PREFIX_RE = re.compile(r" {0,3}> ?")
+CONTAINER_RE = re.compile(r" {0,3}(?:(?P<quote>> ?)|(?:[-+*]|[0-9]{1,9}[.)])(?: {1,4}(?! )| ))")
+HTML_CODE_START_RE = re.compile(r"^ {0,3}<(?:pre|code)(?=[\s/>]|$)", re.IGNORECASE)
+
+ALLOWED_ROOT_FILES = frozenset({"HORIZON.md", "MAP.md", ".gitignore"})
+ALLOWED_ROOT_DIRS = frozenset({"nodes", "models", "captures", "archive", ".index", ".git"})
+MIGRATION_MARKER = ".engram-migration-recovery.json"
+
+
+def is_valid_date(value: str | None) -> bool:
+    if not value or not DATE_RE.match(value):
+        return False
+    try:
+        dt.date.fromisoformat(value)
+        return True
+    except ValueError:
+        return False
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _strip_yaml_comment(raw: str) -> str:
+    text = raw.strip()
+    if not text:
+        return ""
+    if text[0] in {'"', "'"}:
+        quote = text[0]
+        i = 1
+        while i < len(text):
+            ch = text[i]
+            if quote == '"' and ch == "\\" and i + 1 < len(text):
+                i += 2
+                continue
+            if quote == "'" and ch == "'" and i + 1 < len(text) and text[i + 1] == "'":
+                i += 2
+                continue
+            if ch == quote:
+                return text[: i + 1]
+            i += 1
+        return text
+    if text[0] == "[":
+        in_quote: str | None = None
+        at_elem_start = True
+        i = 1
+        while i < len(text):
+            ch = text[i]
+            if in_quote:
+                if in_quote == '"' and ch == "\\" and i + 1 < len(text):
+                    i += 2
+                    continue
+                if in_quote == "'" and ch == "'" and i + 1 < len(text) and text[i + 1] == "'":
+                    i += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+                i += 1
+                continue
+            if ch == "]":
+                return text[: i + 1]
+            if ch == ",":
+                at_elem_start = True
+            elif at_elem_start and ch in {'"', "'"}:
+                in_quote = ch
+                at_elem_start = False
+            elif not ch.isspace():
+                at_elem_start = False
+            i += 1
+        return text
+    for idx, ch in enumerate(text):
+        if ch == "#" and (idx == 0 or text[idx - 1].isspace()):
+            return text[:idx].strip()
+    return text
+
+
+def _unquote_yaml_scalar(val: str) -> str:
+    if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+        return val[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
+        return val[1:-1].replace("''", "'")
+    return val
+
+
+def _split_yaml_inline_list(inner: str) -> list[str]:
+    items: list[str] = []
+    buf: list[str] = []
+    in_quote: str | None = None
+    at_elem_start = True
+    i = 0
+    while i < len(inner):
+        ch = inner[i]
+        if in_quote:
+            if in_quote == '"' and ch == "\\" and i + 1 < len(inner):
+                buf.append(ch)
+                buf.append(inner[i + 1])
+                i += 2
+                continue
+            if in_quote == "'" and ch == "'" and i + 1 < len(inner) and inner[i + 1] == "'":
+                buf.append("''")
+                i += 2
+                continue
+            buf.append(ch)
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch == ",":
+            token = "".join(buf).strip()
+            if token:
+                items.append(_unquote_yaml_scalar(token))
+            buf = []
+            at_elem_start = True
+            i += 1
+            continue
+        if at_elem_start and ch in {'"', "'"}:
+            in_quote = ch
+            at_elem_start = False
+            buf.append(ch)
+            i += 1
+            continue
+        if not ch.isspace():
+            at_elem_start = False
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        items.append(_unquote_yaml_scalar(tail))
+    return items
+
+
+def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
+    lines = raw.removeprefix("\ufeff").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}, raw
+    end_idx = None
+    for i in range(1, len(lines)):
+        if lines[i].rstrip() == "---":
+            end_idx = i
+            break
+    if end_idx is None:
+        # An unfinished header cannot safely authorize external processing.
+        return {"no_embed": "unterminated frontmatter"}, raw
+
+    meta: dict[str, Any] = {}
+    current_list_key: str | None = None
+    for line in lines[1:end_idx]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if current_list_key is not None and re.match(r"^\s*-(?:\s|$)", line):
+            raw_item = _strip_yaml_comment(re.sub(r"^\s*-\s*", "", line, count=1))
+            if not isinstance(meta.get(current_list_key), list):
+                meta[current_list_key] = []
+            if raw_item:
+                meta[current_list_key].append(_unquote_yaml_scalar(raw_item))
+            else:
+                meta[current_list_key].append("")
+            continue
+        current_list_key = None
+        if line[:1].isspace() or ":" not in stripped:
+            continue
+        key, val = stripped.split(":", 1)
+        key = _unquote_yaml_scalar(key.strip())
+        val = _strip_yaml_comment(val)
+        if key == "no_embed":
+            if key in meta:
+                meta[key] = "duplicate no_embed"
+            elif val.lower() in {"true", "false"}:
+                meta[key] = val.lower() == "true"
+            else:
+                meta[key] = "invalid no_embed"
+            continue
+        if not val:
+            meta[key] = ""
+            current_list_key = key
+            continue
+        if (val.startswith('"') and val.endswith('"')) or (
+            val.startswith("'") and val.endswith("'")
+        ):
+            meta[key] = _unquote_yaml_scalar(val)
+        elif val.startswith("[") and val.endswith("]"):
+            inner = val[1:-1].strip()
+            meta[key] = _split_yaml_inline_list(inner) if inner else []
+        elif val.lower() in {"null", "none", "\x7e"}:
+            meta[key] = None
+        else:
+            meta[key] = val
+
+    body = "\n".join(lines[end_idx + 1 :]).lstrip("\n")
+    return meta, body
+
+
+class _HTMLCodeBlock(HTMLParser):
+    """Track only pre/code tag boundaries, including quoted attributes."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.tags: list[str] = []
+        self.started = False
+
+    def set_cdata_mode(self, elem: str, *, escapable: bool = False) -> None:
+        """Keep the enclosing pre/code end tag visible inside raw-text examples."""
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("pre", "code"):
+            self.started = True
+            self.tags.append(tag)
+
+    def handle_endtag(self, tag):
+        if tag in self.tags:
+            while self.tags.pop() != tag:
+                pass
+
+    def consume(self, line: str) -> bool:
+        # In ordinary HTML these declarations are bogus comments. Older
+        # HTMLParser versions raise on unknown SGML marked sections instead.
+        self.feed(line.replace("<![", "<! ") + "\n")
+        return bool(self.tags) or not self.started
+
+
+def iter_markdown_lines(body: str) -> Iterator[tuple[str, bool]]:
+    """Yield original lines, marking code and display math as literal text."""
+    # A quote continues with another '>'. A list continues at its content column.
+    containers: list[int] = []  # zero for a quote, positive indentation for a list
+    opening = ""
+    html_block = None
+    for line in body.splitlines():
+        content = line.expandtabs(4)
+        pos = 0
+        for depth, width in enumerate(containers):
+            if width:
+                if content.startswith(" " * width, pos):
+                    pos += width
+                    continue
+                if not content[pos:].strip():
+                    pos = len(content)
+                    continue
+            else:
+                quote = QUOTE_PREFIX_RE.match(content, pos)
+                if quote:
+                    pos = quote.end()
+                    continue
+            del containers[depth:]
+            opening = ""
+            html_block = None
+            break
+
+        if html_block is not None:
+            if not html_block.consume(content[pos:]):
+                html_block = None
+            yield line, True
+            continue
+        if opening:
+            tail = content[pos:]
+            if opening == "$$":
+                closed = tail.strip() == opening
+            else:
+                match = FENCE_RE.match(tail)
+                closed = match and match[1].startswith(opening) and not match[2].strip()
+            if closed:
+                opening = ""
+            yield line, True
+            continue
+
+        while prefix := CONTAINER_RE.match(content, pos):
+            containers.append(0 if prefix["quote"] else prefix.end() - pos)
+            pos = prefix.end()
+        tail = content[pos:]
+        if tail.startswith("    "):
+            yield line, True
+            continue
+        if HTML_CODE_START_RE.match(tail):
+            block = _HTMLCodeBlock()
+            if block.consume(tail):
+                html_block = block
+            yield line, True
+            continue
+        if tail.strip() == "$$":
+            opening = "$$"
+        elif match := FENCE_RE.match(tail):
+            if match[1][0] != "`" or "`" not in match[2]:
+                opening = match[1]
+        yield line, bool(opening)
+
+
+def split_active_and_history(body: str) -> tuple[str, str]:
+    active_lines: list[str] = []
+    history_lines: list[str] = []
+    in_history = False
+
+    for line, literal in iter_markdown_lines(body):
+        if not literal:
+            if HISTORY_HEADING_RE.match(line):
+                in_history = True
+            elif in_history and LEVEL2_HEADING_RE.match(line):
+                in_history = False
+
+        (history_lines if in_history else active_lines).append(line)
+
+    # Initial indentation distinguishes a code example from a list item.
+    return "\n".join(active_lines).lstrip("\n").rstrip(), "\n".join(history_lines).lstrip("\n").rstrip()
+
+
+def extract_wikilinks(text: str) -> tuple[str, ...]:
+    seen: list[str] = []
+    for match in WIKILINK_RE.finditer(text):
+        target = match.group(1).strip().removesuffix(".md")
+        if target and target not in seen:
+            seen.append(target)
+    return tuple(seen)
+
+
+def doc_id_from_rel_path(rel: Path) -> tuple[str, str, str]:
+    parts = rel.with_suffix("").parts
+    if parts[0] == "nodes" and len(parts) == 3:
+        return f"{parts[1]}/{parts[2]}", "node", parts[1]
+    if parts[0] == "models" and len(parts) == 2:
+        return f"models/{parts[1]}", "model", "models"
+    if parts[0] == "archive":
+        inner = "/".join(parts[1:])
+        domain = parts[2] if len(parts) >= 4 else (parts[1] if len(parts) >= 2 else "archive")
+        return f"archive/{inner}", "archive", domain
+    return "/".join(parts), "node", parts[0]
+
+
+class VaultBoundaryError(PermissionError):
+    """Raised when a path escapes the vault root or traverses a symlink inside the vault."""
+
+
+class MigrationRecoveryRequired(OSError):
+    """The vault has no verified complete generation pending manual recovery."""
+
+
+def _relative(vault_path: Path, path: Path) -> Path:
+    try:
+        rel = path.relative_to(vault_path)
+    except ValueError as exc:
+        raise VaultBoundaryError(f"Path escapes vault boundary: {path}") from exc
+    if ".." in rel.parts:
+        raise VaultBoundaryError(f"Parent traversal inside vault: {rel}")
+    return rel
+
+
+def _open_directory(path: str | Path, parent_fd: int | None = None) -> int:
+    try:
+        return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            if stat_mod.S_ISLNK(os.stat(path, dir_fd=parent_fd, follow_symlinks=False).st_mode):
+                raise VaultBoundaryError(f"Symlink directory not allowed: {path}") from exc
+        raise
+
+
+@contextmanager
+def open_vault_dir(vault_path: Path, directory: Path, *, create: bool = False) -> Iterator[int]:
+    """Hold the directory open through the caller's I/O. Never traverse a vault symlink."""
+    rel = _relative(vault_path, directory)
+    fd = _open_directory(vault_path)
+    try:
+        for part in rel.parts:
+            if create:
+                try:
+                    os.mkdir(part, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = _open_directory(part, fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def vault_generation_lock(vault_path: Path, *, exclusive: bool = False) -> Iterator[int]:
+    """Keep multi-entry scans consistent with migration, without creating a lock file."""
+    with open_vault_dir(vault_path, vault_path) as fd:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        try:
+            os.stat(MIGRATION_MARKER, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise MigrationRecoveryRequired(
+                f"Vault migration requires recovery. Backup location is recorded in {vault_path / MIGRATION_MARKER}."
+            )
+        yield fd
+
+
+def _stat_entry(directory_fd: int, name: str) -> os.stat_result:
+    st = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+    if stat_mod.S_ISLNK(st.st_mode):
+        raise VaultBoundaryError(f"Symlink not allowed inside vault: {name}")
+    return st
+
+
+def validate_vault_path(vault_path: Path, path: Path) -> Path:
+    """Inspect existing components. Use open_vault_dir for operations after inspection."""
+    rel = _relative(vault_path, path)
+    if not rel.parts:
+        with open_vault_dir(vault_path, path):
+            return path
+    try:
+        with open_vault_dir(vault_path, path.parent) as fd:
+            _stat_entry(fd, path.name)
+    except FileNotFoundError:
+        pass
+    return path
+
+
+def is_safe_vault_file(vault_path: Path, path: Path) -> bool:
+    try:
+        validate_vault_path(vault_path, path)
+        return True
+    except OSError:
+        return False
+
+
+def ensure_safe_dir(vault_path: Path, target_dir: Path) -> Path:
+    with open_vault_dir(vault_path, target_dir, create=True):
+        return target_dir
+
+
+@contextmanager
+def open_vault_file(vault_path: Path, path: Path) -> Iterator[BinaryIO]:
+    _relative(vault_path, path)
+    with open_vault_dir(vault_path, path.parent) as parent_fd:
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent_fd)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise VaultBoundaryError(f"Symlink not allowed inside vault: {path.name}") from exc
+            raise
+        try:
+            st = os.fstat(fd)
+            if not stat_mod.S_ISREG(st.st_mode):
+                raise OSError(f"Expected regular file inside vault: {path}")
+            with os.fdopen(fd, "rb", closefd=False) as fh:
+                yield fh
+        finally:
+            os.close(fd)
+
+
+def safe_read_text_with_stat(
+    vault_path: Path, path: Path, *, errors: str = "strict",
+) -> tuple[str, os.stat_result]:
+    with open_vault_file(vault_path, path) as fh:
+        return fh.read().decode("utf-8", errors=errors), os.fstat(fh.fileno())
+
+
+def _publish_text(directory_fd: int, name: str, text: str, *, replace: bool) -> os.stat_result:
+    tmp = f".tmp.{secrets.token_hex(16)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(tmp, flags, 0o644, dir_fd=directory_fd)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(text.encode("utf-8"))
+            fh.flush()
+            st = os.fstat(fd)
+        if replace:
+            try:
+                _stat_entry(directory_fd, name)
+            except FileNotFoundError:
+                pass
+            os.replace(tmp, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        else:
+            os.link(tmp, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd, follow_symlinks=False)
+        return st
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
+
+
+def safe_read_text(vault_path: Path, path: Path) -> str:
+    raw, _ = safe_read_text_with_stat(vault_path, path)
+    return raw
+
+
+def load_doc(vault_path: Path, path: Path) -> DocRecord:
+    rel = path.relative_to(vault_path)
+    raw, stat = safe_read_text_with_stat(vault_path, path)
+    meta, body = parse_frontmatter(raw)
+    doc_id, scope, domain = doc_id_from_rel_path(rel)
+    active_body, history_body = split_active_and_history(body)
+    status = "archived" if scope == "archive" or meta.get("status") == "archived" else "active"
+    kind = str(meta.get("kind") or ("model" if scope == "model" else "entity"))
+    title = str(meta.get("title") or path.stem)
+    summary = str(meta.get("summary") or "")
+    updated = str(meta.get("updated") or "")
+    review_by = str(meta["review_by"]) if meta.get("review_by") else None
+    superseded_by = str(meta["superseded_by"]) if meta.get("superseded_by") else None
+    source_ref = str(meta["source_ref"]) if meta.get("source_ref") else None
+    raw_aliases = meta.get("aliases")
+    if isinstance(raw_aliases, list):
+        aliases = tuple(
+            dict.fromkeys(str(item).strip() for item in raw_aliases if isinstance(item, str) and item.strip())
+        )
+    else:
+        aliases = ()
+    no_embed = meta.get("no_embed", False) is not False
+    links = extract_wikilinks(active_body)
+    if aliases:
+        embed_basis = f"{title}\n{' | '.join(aliases)}\n{summary}\n{active_body}"
+    else:
+        embed_basis = f"{title}\n{summary}\n{active_body}"
+    return DocRecord(
+        id=doc_id,
+        rel_path=rel.as_posix(),
+        scope=scope,  # type: ignore[arg-type]
+        domain=domain,
+        kind=kind,
+        title=title,
+        summary=summary,
+        updated=updated,
+        review_by=review_by,
+        status=status,  # type: ignore[arg-type]
+        superseded_by=superseded_by,
+        source_ref=source_ref,
+        active_body=active_body,
+        history_body=history_body,
+        links=links,
+        content_hash=sha256_text(embed_basis),
+        mtime_ns=stat.st_mtime_ns,
+        aliases=aliases,
+        no_embed=no_embed,
+    )
+
+
+def walk_vault_entries(
+    vault_path: Path, directory: Path, *, recursive: bool = True, include_hidden: bool = False,
+    on_error: Callable[[Path, OSError], None] | None = None,
+) -> Iterator[tuple[Path, os.stat_result]]:
+    """List entries without following links. Report incomplete subtrees at their own path."""
+    def failed(path: Path, exc: OSError) -> None:
+        if on_error is None:
+            raise exc
+        on_error(path, exc)
+
+    def visit(fd: int, parent: Path) -> Iterator[tuple[Path, os.stat_result]]:
+        try:
+            names = sorted(os.listdir(fd))
+        except OSError as exc:
+            failed(parent, exc)
+            return
+        for name in names:
+            if not include_hidden and name.startswith("."):
+                continue
+            path = parent / name
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except OSError as exc:
+                failed(path, exc)
+                continue
+            yield path, st
+            if recursive and stat_mod.S_ISDIR(st.st_mode):
+                try:
+                    child = _open_directory(name, fd)
+                except OSError as exc:
+                    failed(path, exc)
+                    continue
+                try:
+                    yield from visit(child, path)
+                finally:
+                    os.close(child)
+
+    with open_vault_dir(vault_path, directory) as fd:
+        yield from visit(fd, directory)
+
+
+def _scan_paths(
+    vault_path: Path, directory: Path, suffix: str, *, recursive: bool,
+) -> tuple[list[Path], list[ScanError]]:
+    paths: list[Path] = []
+    errors: list[ScanError] = []
+
+    def blocked(path: Path, exc: OSError) -> None:
+        errors.append(ScanError(path=path.relative_to(vault_path).as_posix(),
+                                detail=f"{type(exc).__name__}: {exc}", code="INSPECTION_BLOCKED"))
+
+    try:
+        for path, st in walk_vault_entries(vault_path, directory, recursive=recursive, on_error=blocked):
+            if stat_mod.S_ISLNK(st.st_mode):
+                blocked(path, VaultBoundaryError(f"Symlink not allowed inside vault: {path.name}"))
+            elif path.name.endswith(suffix) and not stat_mod.S_ISDIR(st.st_mode):
+                paths.append(path)
+    except FileNotFoundError:
+        pass  # Absent optional buckets contain no records.
+    except OSError as exc:
+        blocked(directory, exc)
+    return sorted(paths), errors
+
+
+def scan_docs_with_errors(vault_path: Path) -> tuple[list[DocRecord], list[ScanError]]:
+    docs: list[DocRecord] = []
+    errors: list[ScanError] = []
+    for name in ("nodes", "models", "archive"):
+        paths, blocked = _scan_paths(vault_path, vault_path / name, ".md", recursive=True)
+        errors.extend(blocked)
+        for path in paths:
+            try:
+                docs.append(load_doc(vault_path, path))
+            except (UnicodeDecodeError, OSError) as exc:
+                code = "BAD_DOC" if isinstance(exc, UnicodeDecodeError) else "INSPECTION_BLOCKED"
+                errors.append(ScanError(path=path.relative_to(vault_path).as_posix(),
+                                        detail=f"{type(exc).__name__}: {exc}", code=code))
+    return docs, errors
+
+
+def scan_docs(vault_path: Path) -> list[DocRecord]:
+    docs, _ = scan_docs_with_errors(vault_path)
+    return docs
+
+
+def scan_captures_with_errors(vault_path: Path) -> tuple[list[CaptureRecord], list[ScanError]]:
+    json_paths, errors = _scan_paths(vault_path, vault_path / "captures/inbox", ".json", recursive=False)
+    records: list[CaptureRecord] = []
+    for path in json_paths:
+        rel = path.relative_to(vault_path).as_posix()
+        try:
+            raw, stat = safe_read_text_with_stat(vault_path, path)
+            data = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            errors.append(ScanError(path=rel, detail=f"Invalid capture file: {exc}", code="BAD_CAPTURE"))
+            continue
+        except (OSError, PermissionError) as exc:
+            errors.append(ScanError(path=rel, detail=f"{type(exc).__name__}: {exc}", code="INSPECTION_BLOCKED"))
+            continue
+        if not isinstance(data, dict):
+            errors.append(
+                ScanError(
+                    path=rel,
+                    detail=f"Capture JSON must be an object, got {type(data).__name__}",
+                    code="BAD_CAPTURE",
+                )
+            )
+            continue
+        text_val = data.get("text")
+        if not isinstance(text_val, str) or not text_val.strip():
+            errors.append(ScanError(path=rel, detail="Capture missing non-empty string text", code="BAD_CAPTURE"))
+            continue
+        text = text_val.strip()
+        entities_raw = data.get("entities")
+        if isinstance(entities_raw, list):
+            entities = tuple(str(e).strip() for e in entities_raw if str(e).strip())
+        else:
+            entities = ()
+        capture_id = str(data.get("capture_id") or path.stem)
+        embed_basis = f"{text}\n{' '.join(entities)}".strip()
+        records.append(
+            CaptureRecord(
+                capture_id=capture_id,
+                rel_path=rel,
+                created_at=str(data.get("created_at") or ""),
+                actor=str(data.get("actor") or "unknown"),
+                origin_tier="radar" if data.get("origin_tier") == "radar" else "direct",
+                kind=data.get("kind") if isinstance(data.get("kind"), str) and data.get("kind") in VALID_CAPTURE_KINDS else "fact",
+                domain=str(data["domain"]) if data.get("domain") else None,
+                stakes="high" if data.get("stakes") == "high" else "normal",
+                review_by=str(data["review_by"]) if data.get("review_by") else None,
+                entities=entities,
+                text=text,
+                content_hash=sha256_text(embed_basis),
+                mtime_ns=stat.st_mtime_ns,
+            )
+        )
+    return records, errors
+
+
+def scan_captures(vault_path: Path) -> list[CaptureRecord]:
+    records, _ = scan_captures_with_errors(vault_path)
+    return records
+
+def validate_capture_input(
+    *,
+    mode: Mode,
+    text: str,
+    actor: str = "agent",
+    kind: CaptureKind = "fact",
+    domain: str | None = None,
+    entities: list[str] | tuple[str, ...] | None = None,
+    review_by: str | None = None,
+    stakes: Stakes = "normal",
+) -> dict[str, Any]:
+    if mode not in VALID_MODES:
+        raise ValueError(f"Invalid mode: {mode}")
+    spec = MODE_CAPABILITIES[mode]
+    if not spec.allow_capture:
+        raise PermissionError(f"Mode '{mode}' is read-only and cannot write captures")
+
+    cleaned_text = text.strip()
+    if not cleaned_text:
+        raise ValueError("Capture text must not be empty")
+    if kind not in VALID_CAPTURE_KINDS:
+        raise ValueError(f"Invalid capture kind: {kind}")
+    if stakes not in VALID_STAKES:
+        raise ValueError(f"Invalid stakes: {stakes}")
+    if review_by is not None and not is_valid_date(review_by):
+        raise ValueError(f"review_by must be YYYY-MM-DD, got: {review_by}")
+
+    if kind == "decision" and not spec.allow_decision_capture:
+        raise PermissionError(
+            f"Mode '{mode}' cannot emit kind='decision'; use observation kinds (fact/thought/thread/preference)"
+        )
+    effective_stakes: Stakes = stakes if spec.allow_high_stakes else "normal"
+    safe_actor = re.sub(r"[^a-zA-Z0-9_-]+", "-", actor.strip().lower()).strip("-") or "agent"
+    clean_entities = tuple(
+        str(e).strip() for e in (entities or ()) if str(e).strip()
+    )
+    clean_domain = re.sub(r"[^a-zA-Z0-9_-]+", "-", domain.strip().lower()).strip("-") if domain else None
+    embed_basis = f"{cleaned_text}\n{' '.join(clean_entities)}".strip()
+
+    return {
+        "spec": spec,
+        "cleaned_text": cleaned_text,
+        "safe_actor": safe_actor,
+        "clean_domain": clean_domain,
+        "clean_entities": clean_entities,
+        "effective_stakes": effective_stakes,
+        "embed_basis": embed_basis,
+        "content_hash": sha256_text(embed_basis),
+    }
+
+
+def write_capture(
+    vault_path: Path,
+    *,
+    mode: Mode,
+    text: str,
+    actor: str = "agent",
+    kind: CaptureKind = "fact",
+    domain: str | None = None,
+    entities: list[str] | tuple[str, ...] | None = None,
+    review_by: str | None = None,
+    stakes: Stakes = "normal",
+) -> CaptureRecord:
+    validated = validate_capture_input(
+        mode=mode,
+        text=text,
+        actor=actor,
+        kind=kind,
+        domain=domain,
+        entities=entities,
+        review_by=review_by,
+        stakes=stakes,
+    )
+    spec = validated["spec"]
+    cleaned_text: str = validated["cleaned_text"]
+    safe_actor: str = validated["safe_actor"]
+    clean_domain: str | None = validated["clean_domain"]
+    clean_entities: tuple[str, ...] = validated["clean_entities"]
+    effective_stakes: Stakes = validated["effective_stakes"]
+    content_hash: str = validated["content_hash"]
+
+    now = dt.datetime.now(dt.timezone.utc)
+    ts_slug = now.strftime("%Y%m%dT%H%M%SZ")
+    payload = {
+        "created_at": now.isoformat().replace("+00:00", "Z"),
+        "actor": safe_actor,
+        "origin_tier": spec.origin_tier,
+        "kind": kind,
+        "domain": clean_domain,
+        "stakes": effective_stakes,
+        "review_by": review_by,
+        "entities": list(clean_entities),
+        "text": cleaned_text,
+    }
+    inbox = vault_path / "captures/inbox"
+    with open_vault_dir(vault_path, inbox, create=True) as fd:
+        while True:
+            capture_id = f"cap_{ts_slug}_{safe_actor}_{uuid.uuid4().hex}"
+            final_path = inbox / f"{capture_id}.json"
+            payload["capture_id"] = capture_id
+            raw = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+            try:
+                stat = _publish_text(fd, final_path.name, raw, replace=False)
+                break
+            except FileExistsError:
+                continue
+
+    return CaptureRecord(
+        capture_id=capture_id,
+        rel_path=final_path.relative_to(vault_path).as_posix(),
+        created_at=payload["created_at"],
+        actor=safe_actor,
+        origin_tier=spec.origin_tier,
+        kind=kind,
+        domain=clean_domain,
+        stakes=effective_stakes,
+        review_by=review_by,
+        entities=clean_entities,
+        text=cleaned_text,
+        content_hash=content_hash,
+        mtime_ns=stat.st_mtime_ns,
+    )
+
+
+def render_map(docs: list[DocRecord]) -> str:
+    active = [d for d in docs if d.status == "active" and d.scope in {"node", "model"}]
+    models = sorted((d for d in active if d.scope == "model"), key=lambda d: d.id)
+    by_domain: dict[str, list[DocRecord]] = {}
+    for d in active:
+        if d.scope == "node":
+            by_domain.setdefault(d.domain, []).append(d)
+
+    lines: list[str] = [
+        "# Vault Map",
+        "",
+        "<!-- Auto-generated by engram build-map. Do not edit manually. -->",
+        "",
+    ]
+
+    lines.append("## Models")
+    if models:
+        for d in models:
+            lines.append(f"- `{d.id}` [{d.kind}]: {d.summary or d.title}")
+    else:
+        lines.append("- (none)")
+    lines.append("")
+
+    for domain in sorted(by_domain):
+        lines.append(f"## {domain}")
+        for d in sorted(by_domain[domain], key=lambda item: item.id):
+            due = f" (review_by: {d.review_by})" if d.review_by else ""
+            lines.append(f"- `{d.id}` [{d.kind}]{due}: {d.summary or d.title}")
+        lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def write_map(vault_path: Path) -> str:
+    with vault_generation_lock(vault_path) as fd:
+        return _write_map_locked(vault_path, fd)
+
+
+def _write_map_locked(vault_path: Path, root_fd: int) -> str:
+    docs, doc_errors = scan_docs_with_errors(vault_path)
+    if doc_errors:
+        sample = ", ".join(f"{e.path} ({e.code})" for e in doc_errors[:5])
+        raise PermissionError(f"Cannot rebuild MAP.md while vault documents are unreadable: {sample}")
+    content = render_map(docs)
+    _publish_text(root_fd, "MAP.md", content, replace=True)
+    return content
+
+
+DEFAULT_HORIZON = (
+    "# Horizon\n\n"
+    "## Identity\n"
+    "- (Fill core static profile; keep HORIZON.md <= 60 lines)\n\n"
+    "## Active Focus (max 7)\n"
+    "- (Active cross-agent priorities)\n\n"
+    "## Due & Resurfaced (max 5)\n"
+    "- (none)\n\n"
+    "## Needs Confirmation\n"
+    "- (none)\n"
+)
+
+
+def init_vault(vault_path: Path, domains: list[str], *, init_git: bool = True) -> None:
+    vault_path.mkdir(parents=True, exist_ok=True)
+    with vault_generation_lock(vault_path, exclusive=True) as fd:
+        for sub in ("nodes", "models", "captures/inbox", "captures/processed", "archive", ".index"):
+            ensure_safe_dir(vault_path, vault_path / sub)
+        for domain in domains:
+            clean = re.sub(r"[^a-zA-Z0-9_-]+", "-", domain.strip().lower()).strip("-")
+            if clean:
+                ensure_safe_dir(vault_path, vault_path / "nodes" / clean)
+
+        for name, content in (
+            (".gitignore", ".index/\n.DS_Store\n.tmp.*\ncaptures/inbox/.tmp.*\n"),
+            ("HORIZON.md", DEFAULT_HORIZON),
+        ):
+            try:
+                _publish_text(fd, name, content, replace=False)
+            except FileExistsError:
+                if not stat_mod.S_ISREG(_stat_entry(fd, name).st_mode):
+                    raise OSError(f"Expected regular file inside vault: {name}")
+        _write_map_locked(vault_path, fd)
+        if init_git:
+            try:
+                _stat_entry(fd, ".git")
+            except FileNotFoundError:
+                # Git opens paths internally. Build privately, then move the complete repo into place.
+                with tempfile.TemporaryDirectory(dir=vault_path.parent, prefix=".engram-init-") as tmp:
+                    subprocess.run(["git", "init", "-b", "main"], cwd=tmp, check=True, capture_output=True)
+                    os.rename(Path(tmp) / ".git", ".git", dst_dir_fd=fd)
