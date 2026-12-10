@@ -12,7 +12,7 @@ from typing import Any
 
 from .context import CONTEXT_TOOL, DEFAULT_MAX_BYTES, build_context, compact_json, tool_reply
 from .index import EngramIndex, _connect_ro, _manifest
-from .types import MODE_CAPABILITIES, VALID_CAPTURE_KINDS, CaptureRecord, DocRecord, EmbedConfig, Mode, RecallHit, ScanError
+from .types import MODE_CAPABILITIES, CaptureRecord, DocRecord, EmbedConfig, Mode, RecallHit, ScanError
 from .vault import (
     VaultBoundaryError,
     _file_stamp,
@@ -52,13 +52,12 @@ def _tool_definitions(mode: Mode) -> list[dict[str, Any]]:
     }
 
     if spec.allow_capture:
-        allowed_kinds = sorted(VALID_CAPTURE_KINDS if spec.allow_decision_capture else VALID_CAPTURE_KINDS - {"decision"})
         props: dict[str, Any] = {
             "text": {
                 "type": "string",
                 "description": "Atomic observation, fact, preference, thought, decision, or open thread (1-5 concise sentences).",
             },
-            "kind": {"type": "string", "enum": allowed_kinds},
+            "kind": {"type": "string", "enum": spec.capture_kinds},
             "domain": {"type": "string", "description": "Optional domain hint (e.g. life, thinking, projects, planning)."},
             "entities": {
                 "type": "array",
@@ -179,15 +178,18 @@ class EngramMCPServer:
 
         if name == "mem_context":
             return build_context(self, args, request_id=request_id)
+        string_keys = {"text", "actor", "domain", "kind", "review_by", "stakes", "source_chat"}
         for key, value in args.items():
-            if key in {"text", "actor", "domain", "kind", "review_by", "stakes", "source_chat"}:
+            if key in string_keys:
                 if not isinstance(value, str):
                     raise ValueError(f"{key} must be a string")
             elif key == "entities":
                 if not isinstance(value, list) or any(not isinstance(e, str) for e in value):
                     raise ValueError("entities must be an array of strings")
             elif key != "force":
-                raise ValueError("Unknown capture argument")
+                allowed = ", ".join(sorted(string_keys | {"entities", "force"}))
+                hint = "" if self.spec.allow_high_stakes else " This mode records all captures with normal stakes."
+                raise ValueError(f"Unknown capture argument: {key}. Allowed: {allowed}.{hint}")
         return self.capture(args)
 
     def orient(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -363,11 +365,11 @@ class EngramMCPServer:
         validate_vault_path(self.vault_path, self.vault_path)
         text = str(args.get("text") or "")
         actor = str(args.get("actor") or self.default_actor)
-        kind = args.get("kind") or "fact"
+        kind = args.get("kind", "fact")
         domain = args.get("domain")
         entities = args.get("entities")
         review_by = args.get("review_by")
-        stakes = args.get("stakes") or "normal"
+        stakes = args.get("stakes", "normal")
         force = _boolean_arg(args, "force")
 
         origin = {"source_chat": args["source_chat"]} if "source_chat" in args else {}

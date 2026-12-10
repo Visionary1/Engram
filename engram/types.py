@@ -29,6 +29,12 @@ class ModeSpec:
     allow_high_stakes: bool
     origin_tier: OriginTier
 
+    @property
+    def capture_kinds(self) -> list[str]:
+        if not self.allow_capture:
+            return []
+        return sorted(VALID_CAPTURE_KINDS if self.allow_decision_capture else VALID_CAPTURE_KINDS - {"decision"})
+
 
 MODE_CAPABILITIES: dict[Mode, ModeSpec] = {
     "ro": ModeSpec(

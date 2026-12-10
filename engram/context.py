@@ -59,7 +59,7 @@ def validate_args(args: dict) -> None:
     for name, value in args.items():
         spec = CONTEXT_PROPERTIES.get(name)
         if spec is None:
-            raise ValueError(f"Unknown context argument: {name}")
+            raise ValueError(f"Unknown context argument: {name[:64]!r}. Allowed: {', '.join(sorted(CONTEXT_PROPERTIES))}")
         kind = spec["type"]
         if kind == "integer":
             if type(value) is not int or not spec["minimum"] <= value <= spec["maximum"]:
@@ -67,7 +67,10 @@ def validate_args(args: dict) -> None:
         elif kind == "boolean" and type(value) is not bool:
             raise ValueError(f"{name} must be a boolean")
         elif kind == "string":
-            if not isinstance(value, str) or not value.strip() or ("enum" in spec and value not in spec["enum"]):
+            if "enum" in spec and value not in spec["enum"]:
+                detail = f": {value[:64]!r}" if isinstance(value, str) and value else ""
+                raise ValueError(f"Invalid value for {name}{detail}. Allowed: {', '.join(spec['enum'])}")
+            if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Invalid value for {name}")
         elif kind == "array":
             if not isinstance(value, list) or len(value) > 10:
@@ -219,6 +222,40 @@ class Budget:
                 del row[key + "_truncated"]
 
 
+def _wire_bytes(value: Any) -> int:
+    # The MCP text field embeds compact JSON in another JSON string.
+    inner = compact_json(value)
+    return len(inner.encode("utf-8")) + inner.count('"') + inner.count("\\")
+
+
+def _row_demand(rows: list[dict], limit: int) -> int:
+    """Cost of filling an existing empty array, up to the reservation limit."""
+    used = 0
+    for i, row in enumerate(rows):
+        if any(isinstance(v, str) and len(v) >= limit - used for v in row.values()):
+            return limit
+        used += bool(i) + _wire_bytes(row)
+        if used >= limit:
+            return limit
+    return used
+
+
+def _orientation_reserve(source: dict, arrays: tuple[str, ...], texts: tuple[str, ...], limit: int) -> int:
+    used = 0
+    for field in arrays:
+        used += _row_demand(source[field], limit - used)
+    for field in texts:
+        if field == "map" and not source["map_included"]:
+            continue
+        value = source[field]
+        # A full map replaces the provisional truncation marker.
+        credit = _wire_bytes({"map_truncated": True}) - 1 if field == "map" else 0
+        if len(value) >= limit - used + credit:
+            return limit
+        used += _wire_bytes({field: value}) - 1 - credit
+    return max(0, min(limit, used))
+
+
 def _orientation(budget: Budget, source: dict, ceiling: int) -> None:
     orient = budget.out["orient"] = {
         key: source[key] for key in ("mode", "pending_count", "total_active_docs", "map_included", "map_bytes")
@@ -248,16 +285,21 @@ def _orientation(budget: Budget, source: dict, ceiling: int) -> None:
         orient["map_truncated"] = True
     remaining = ceiling - budget.size()
     if source.get("pending_recent"):
-        bound = budget.size() + remaining // 3
+        reserve = _orientation_reserve(source, ("workflows", "domains", "models"), ("horizon", "map"),
+                                       remaining - remaining // 3)
+        bound = ceiling - reserve
         for row in source["pending_recent"]:
             if not budget.append(orient["pending_recent"], row, bound):
                 break
         orient["pending_recent_omitted"] -= len(orient["pending_recent"])
     remaining = ceiling - budget.size()
-    budget.text(orient, "horizon", source["horizon"], budget.size() + remaining * 3 // 5)
+    reserve = _orientation_reserve(source, ("workflows", "domains", "models"), ("map",),
+                                   remaining - remaining * 3 // 5)
+    budget.text(orient, "horizon", source["horizon"], ceiling - reserve)
+    map_reserve = _orientation_reserve(source, (), ("map",), 128)
     for field in ("workflows", "domains", "models"):
         for row in source[field]:
-            if not budget.append(orient[field], row, ceiling - (128 if source["map_included"] else 0)):
+            if not budget.append(orient[field], row, ceiling - map_reserve):
                 break
         if source[field]:
             orient[field + "_omitted"] -= len(orient[field])
@@ -265,8 +307,24 @@ def _orientation(budget: Budget, source: dict, ceiling: int) -> None:
         budget.text(orient, "map", source["map"], ceiling)
 
 
+def _compact_items(budget: Budget, rows: list[dict], *, debug: bool = False) -> list[dict]:
+    complete = []
+    for row in rows:
+        item = {k: (v[:180] if isinstance(v, str) and k not in {"id", "body", "source_chat"} else v)
+                for k, v in row.items() if k != "snippet" or "body" not in row or debug}
+        if any(item[k] != row[k] for k in item):
+            budget.out["truncated"] = True
+        complete.append(item)
+    return complete
+
+
 def _items(budget: Budget, rows: list[dict], key: str, ceiling: int, *,
-           debug: bool = False, search_terms: tuple[str, ...] = ()):
+           search_terms: tuple[str, ...] = ()):
+    # Temporary truncation markers need no reservation when every row fits as-is.
+    room = ceiling - budget.size()
+    if room >= 0 and _row_demand(rows, room + 1) <= room:
+        budget.out[key] = rows
+        return
     out = budget.out[key]
     bodies = []
     omitted = key + "_omitted"
@@ -276,10 +334,7 @@ def _items(budget: Budget, rows: list[dict], key: str, ceiling: int, *,
     body_reserve = min(sum(len(row.get("body", "")) * 2 for row in rows),
                        max(0, ceiling - budget.size()) // 3) if body_count else 0
     for row in rows:
-        compact = {k: (v[:180] if isinstance(v, str) and k not in {"id", "source_chat"} else v)
-                   for k, v in row.items() if k != "body" and (k != "snippet" or "body" not in row or debug)}
-        if any(compact[k] != row[k] for k in compact):
-            budget.out["truncated"] = True
+        compact = {k: v for k, v in row.items() if k != "body"}
         if "body" in row:
             compact.update(body="", body_truncated=True)
         if not budget.append(out, compact, ceiling - body_reserve):
@@ -289,9 +344,15 @@ def _items(budget: Budget, rows: list[dict], key: str, ceiling: int, *,
     budget.out[omitted] -= len(out)
     if not budget.out[omitted]:
         del budget.out[omitted]
-    for i, (item, body) in enumerate(bodies):
+    # Mutate the existing rows in place so hydration never changes result order.
+    def body_cost(pair: tuple[dict, str]) -> int:
+        body = pair[1]
+        return ceiling if len(body) >= ceiling else min(ceiling, _wire_bytes(body))
+
+    ordered = sorted(bodies, key=body_cost)
+    for i, (item, body) in enumerate(ordered):
         size = budget.size()
-        share = max(0, ceiling - size) // (len(bodies) - i)
+        share = max(0, ceiling - size) // (len(ordered) - i)
         budget.text(item, "body", body, size + share, search_terms=search_terms)
 
 
@@ -354,14 +415,20 @@ def build_context(server: EngramMCPServer, args: dict, *, request_id: Any) -> di
             seen.add(identity)
             if not budget.append(out["scan_errors"], error, budget.maximum // 3):
                 break
+    items = _compact_items(budget, items)
+    hits = _compact_items(budget, hits, debug=args.get("debug", False))
     if orientation is not None:
-        share = budget.maximum if not (items or hits) else budget.size() + (budget.maximum - budget.size()) // 2
-        _orientation(budget, orientation, share)
+        limit = max(0, budget.maximum - budget.size())
+        reserve = _row_demand(items, limit - limit // 2)
+        reserve += _row_demand(hits, limit - limit // 2 - reserve)
+        _orientation(budget, orientation, budget.maximum - reserve)
     if items:
-        share = budget.maximum if not hits else budget.size() + (budget.maximum - budget.size()) * 2 // 3
+        limit = max(0, budget.maximum - budget.size())
+        reserve = _row_demand(hits, limit - limit * 2 // 3)
+        share = budget.maximum - reserve
         _items(budget, items, "items", share)
     if hits:
-        _items(budget, hits, "hits", budget.maximum, debug=args.get("debug", False),
+        _items(budget, hits, "hits", budget.maximum,
                search_terms=recall["inline_search_terms"])
     if budget.size() > budget.maximum:
         # An exceptionally long transport ID can leave too little room for even section metadata.

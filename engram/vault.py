@@ -867,16 +867,18 @@ def validate_capture_input(
     cleaned_text = text.strip()
     if not cleaned_text:
         raise ValueError("Capture text must not be empty")
+    allowed_kinds = spec.capture_kinds
     if kind not in VALID_CAPTURE_KINDS:
-        raise ValueError(f"Invalid capture kind: {kind}")
+        raise ValueError(f"Invalid capture kind: {kind}. Allowed: {', '.join(allowed_kinds)}")
     if stakes not in VALID_STAKES:
-        raise ValueError(f"Invalid stakes: {stakes}")
+        hint = "" if spec.allow_high_stakes else " This mode records all captures with normal stakes."
+        raise ValueError(f"Invalid stakes: {stakes}. Allowed: {', '.join(sorted(VALID_STAKES))}.{hint}")
     if review_by is not None and not is_valid_date(review_by):
         raise ValueError(f"review_by must be YYYY-MM-DD, got: {review_by}")
 
     if kind == "decision" and not spec.allow_decision_capture:
         raise PermissionError(
-            f"Mode '{mode}' cannot emit kind='decision'; choose a capture kind allowed by this mode"
+            f"Mode '{mode}' cannot emit kind='decision'. Allowed: {', '.join(allowed_kinds)}"
         )
     effective_stakes: Stakes = stakes if spec.allow_high_stakes else "normal"
     safe_actor = re.sub(r"[^a-zA-Z0-9_-]+", "-", actor.strip().lower()).strip("-") or "agent"

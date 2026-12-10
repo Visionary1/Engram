@@ -41,6 +41,100 @@ class ContextTests(unittest.TestCase):
     def context(self, args, *, server=None):
         return (server or self.ro).call_tool("mem_context", args)
 
+    def on_wire(self, args):
+        reply = self.ro.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                        "params": {"name": "mem_context", "arguments": args}})
+        self.assertFalse(reply["result"]["isError"])
+        return json.loads(reply["result"]["content"][0]["text"]), len(compact_json(reply).encode()) + 1
+
+    def test_long_first_id_and_ranked_hit_fit_together_with_short_followers(self):
+        self.doc("needle", "needle " * 700 + "end")
+        self.doc("second", "needle here")
+        self.doc("third", "needle there")
+        ranked = self.context({"query": "needle", "max_bytes": 32000})["hits"]
+        ids = [r["id"] for r in ranked]
+        self.assertEqual(ids[0], "work/needle")
+        for args, key in [({"ids": ids}, "items"), ({"query": "needle"}, "hits")]:
+            with self.subTest(section=key):
+                out, size = self.on_wire(args)
+                self.assertLessEqual(size, 9000)
+                self.assertFalse(out["truncated"])
+                self.assertEqual([r["id"] for r in out[key]], ids)
+                self.assertEqual([r["body"] for r in out[key]], [r["body"] for r in ranked])
+
+    def test_short_rows_fit_and_long_rows_share_remaining_bytes(self):
+        bodies = ["한" * 1800, "a" * 7000, "b" * 850, "짧은 본문"]
+        ids = [f"work/doc{i}" for i in range(len(bodies))]
+        for i, body in enumerate(bodies):
+            self.doc(f"doc{i}", body)
+        out, size = self.on_wire({"ids": ids, "max_bytes": 4000})
+        rows = out["items"]
+        self.assertEqual([row["id"] for row in rows], ids)
+        self.assertEqual([row.get("body_truncated", False) for row in rows], [True, True, False, False])
+        self.assertEqual([row["body"] for row in rows[2:]], bodies[2:])
+        self.assertLessEqual(abs(len(rows[0]["body"].encode()) - len(rows[1]["body"].encode())), 4)
+        self.assertTrue(3997 <= size <= 4000)
+
+    def test_wire_cost_accounts_for_utf8_and_both_json_layers(self):
+        for heavy, light in [("한" * 650, "a" * 750), ('"' * 500, "a" * 1100)]:
+            with self.subTest(heavy=heavy[0]):
+                self.doc("heavy", heavy)
+                self.doc("light", light)
+                out, size = self.on_wire({"ids": ["work/heavy", "work/light"], "max_bytes": 3000})
+                self.assertLessEqual(3000 - size, 4)
+                self.assertLessEqual(size, 3000)
+                self.assertTrue(out["items"][0]["body_truncated"])
+                self.assertEqual(out["items"][1]["body"], light)
+
+    def test_section_reservations_follow_actual_remaining_demand(self):
+        self.doc("early", "a" * 5000)
+        self.doc("last", "marker")
+        out, _ = self.on_wire({"ids": ["work/early"], "query": "marker", "max_bytes": 6500})
+        self.assertFalse(out["truncated"])
+        self.assertEqual(out["hits"][0]["body"], "marker")
+        (self.root / "HORIZON.md").write_text("h" * 5500)
+        out, _ = self.on_wire({"orient": True, "query": "marker"})
+        self.assertFalse(out["truncated"])
+        for tail in [{}, {"ids": ["work/last"]}, {"ids": ["work/missing"]}, {"query": "marker"}]:
+            with self.subTest(tail=tail):
+                out, size = self.on_wire({"orient": True, "max_bytes": 2000, **tail})
+                self.assertTrue(out["orient"]["horizon_truncated"])
+                self.assertTrue(1980 <= size <= 2000)
+                if "ids" in tail:
+                    self.assertEqual([r["id"] for r in out["items"]], tail["ids"])
+                if "query" in tail:
+                    self.assertEqual(out["hits"][0]["body"], "marker")
+
+    def test_short_map_releases_room_for_domain_metadata(self):
+        self.doc("a", "one")
+        (self.root / "MAP.md").write_text("# Map\n## work\n- `work/a` [entity]: one\n")
+        (self.root / "HORIZON.md").write_text("y" * 7000)
+        out, size = self.on_wire({"orient": True, "include_map": True, "max_bytes": 2000})
+        self.assertEqual(out["orient"]["domains"][0]["domain"], "work")
+        self.assertEqual(out["orient"]["map"], (self.root / "MAP.md").read_text())
+        self.assertTrue(1997 <= size <= 2000)
+
+    def test_boundary_errors_list_accepted_values_and_keys(self):
+        for mode in ["capture", "rw"]:
+            server = EngramMCPServer(self.root, mode=mode, embed_config=EmbedConfig(enabled=False))
+            registry = server.handle_message({"id": 1, "method": "tools/list"})["result"]["tools"]
+            context_props, capture_props = [t["inputSchema"]["properties"] for t in registry]
+            allowed_kinds = ", ".join(sorted(capture_props["kind"]["enum"]))
+            self.assertEqual("decision" in allowed_kinds, mode == "rw")
+            cases = [("mem_capture", {"kind": "state"}, ValueError, "state", allowed_kinds),
+                     ("mem_capture", {"kind": ""}, ValueError, "kind", allowed_kinds),
+                     ("mem_capture", {"stakes": "urgent"}, ValueError, "urgent", "high, normal"),
+                     ("mem_capture", {"flag": 1}, ValueError, "flag", ", ".join(sorted(capture_props.keys() | {"stakes"}))),
+                     ("mem_context", {"kind": "state"}, ValueError, "state", ", ".join(context_props["kind"]["enum"]))]
+            if mode == "capture":
+                cases.append(("mem_capture", {"kind": "decision"}, PermissionError, "decision", allowed_kinds))
+            for tool, args, err, bad, allowed in cases:
+                with self.subTest(mode=mode, args=args, tool=tool):
+                    with self.assertRaises(err) as caught:
+                        server.call_tool(tool, {**({"text": "test"} if tool == "mem_capture" else {}), **args})
+                    self.assertIn(bad, str(caught.exception))
+                    self.assertIn("Allowed: " + allowed, str(caught.exception))
+
     def test_rbac_and_strict_inputs(self):
         for mode in ["ro", "capture", "rw"]:
             server = EngramMCPServer(self.root, mode=mode)
