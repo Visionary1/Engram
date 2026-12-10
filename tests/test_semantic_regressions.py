@@ -421,7 +421,8 @@ class SemanticRegressionTests(unittest.TestCase):
         self.assertEqual(default_out["map"], "")
         self.assertEqual(default_out["total_active_docs"], 2)
         self.assertEqual([m["id"] for m in default_out["models"]], ["models/core-model"])
-        self.assertEqual(default_out["domains"], [{"domain": "life", "active_docs": 1, "overdue_reviews": 0}])
+        self.assertEqual(default_out["domains"], [{"domain": "life", "active_docs": 1, "overdue_reviews": 0,
+                                               "recent": ["life/alpha"]}])
         self.assertIn("map_hint", default_out)
 
         domain_out = self.server.orient({"domain": "life"})

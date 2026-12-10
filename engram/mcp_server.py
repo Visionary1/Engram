@@ -5,18 +5,21 @@ import json
 import re
 import sqlite3
 import sys
+from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from .context import CONTEXT_TOOL, DEFAULT_MAX_BYTES, build_context, compact_json, tool_reply
 from .index import EngramIndex, _connect_ro, _manifest
-from .types import MODE_CAPABILITIES, CaptureRecord, DocRecord, EmbedConfig, Mode, ScanError
+from .types import MODE_CAPABILITIES, VALID_CAPTURE_KINDS, CaptureRecord, DocRecord, EmbedConfig, Mode, RecallHit, ScanError
 from .vault import (
+    VaultBoundaryError,
     _file_stamp,
     _scan_paths,
     load_index_file,
     safe_read_text,
+    safe_read_text_with_stat,
     scan_captures_with_errors,
     vault_generation_lock,
     validate_capture_input,
@@ -26,6 +29,13 @@ from .vault import (
 
 SERVER_NAME = "engram"
 SERVER_VERSION = "0.1.0"
+
+
+def _record_dict(record: CaptureRecord | RecallHit) -> dict[str, Any]:
+    data = asdict(record)
+    if record.source_chat is None:
+        del data["source_chat"]
+    return data
 
 
 def _boolean_arg(args: dict[str, Any], key: str) -> bool:
@@ -42,11 +52,7 @@ def _tool_definitions(mode: Mode) -> list[dict[str, Any]]:
     }
 
     if spec.allow_capture:
-        allowed_kinds = (
-            ["fact", "decision", "preference", "thought", "thread"]
-            if spec.allow_decision_capture
-            else ["fact", "preference", "thought", "thread"]
-        )
+        allowed_kinds = sorted(VALID_CAPTURE_KINDS if spec.allow_decision_capture else VALID_CAPTURE_KINDS - {"decision"})
         props: dict[str, Any] = {
             "text": {
                 "type": "string",
@@ -62,6 +68,10 @@ def _tool_definitions(mode: Mode) -> list[dict[str, Any]]:
             "review_by": {
                 "type": "string",
                 "description": "Optional review date YYYY-MM-DD (recommended for threads and decisions).",
+            },
+            "source_chat": {
+                "type": "string", "minLength": 1, "maxLength": 200,
+                "description": "Optional single-line label identifying the originating conversation.",
             },
             "actor": {
                 "type": "string",
@@ -98,36 +108,39 @@ def _tool_definitions(mode: Mode) -> list[dict[str, Any]]:
 _MAP_ENTRY_RE = re.compile(r"^- `([^`]+)` \[([^\]]+)\](?: \(review_by: (\d{4}-\d{2}-\d{2})\))?: (.*)$")
 
 
-def _summarize_map(map_text: str, *, today: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
-    today_str = today or dt.date.today().isoformat()
-    current_section: str | None = None
-    models: list[dict[str, Any]] = []
-    domain_stats: dict[str, dict[str, int]] = {}
-
+def _map_metadata(map_text: str):
+    """MAP omits timestamps. Use its published entry order on a cold vault."""
+    section = ""
     for line in map_text.splitlines():
         if line.startswith("## "):
-            current_section = line[3:].strip()
-            continue
-        if not current_section or not line.startswith("- `"):
-            continue
-        match = _MAP_ENTRY_RE.match(line)
-        if not match:
-            continue
-        item_id, _kind, review_by, summary = match.groups()
-        if current_section.lower() == "models":
-            models.append({"id": item_id, "summary": summary})
-        else:
-            bucket = domain_stats.setdefault(current_section, {"active_docs": 0, "overdue_reviews": 0})
-            bucket["active_docs"] += 1
-            if review_by and review_by < today_str:
-                bucket["overdue_reviews"] += 1
+            section = line[3:].strip()
+        elif section and (match := _MAP_ENTRY_RE.match(line)):
+            item_id, kind, review_by, summary = match.groups()
+            scope = "model" if section.lower() == "models" else "node"
+            yield item_id, scope, "models" if scope == "model" else section, kind, summary, review_by
 
-    domains = [
-        {"domain": name, "active_docs": stats["active_docs"], "overdue_reviews": stats["overdue_reviews"]}
-        for name, stats in sorted(domain_stats.items())
-    ]
-    total_active = len(models) + sum(d["active_docs"] for d in domains)
-    return models, domains, total_active
+
+def _summarize_metadata(rows: Iterable) -> dict[str, Any]:
+    today = dt.date.today().isoformat()
+    models = []
+    workflows = []
+    domains: dict[str, dict[str, Any]] = {}
+    total = 0
+    for item_id, scope, domain, kind, summary, review_by in rows:
+        total += 1
+        if kind == "workflow" and len(workflows) < 10:
+            workflows.append({"id": item_id, "summary": summary})
+        if scope == "model":
+            models.append({"id": item_id, "summary": summary})
+            continue
+        bucket = domains.setdefault(domain, {"domain": domain, "active_docs": 0, "overdue_reviews": 0, "recent": []})
+        bucket["active_docs"] += 1
+        if review_by and review_by < today:
+            bucket["overdue_reviews"] += 1
+        if len(bucket["recent"]) < 4:
+            bucket["recent"].append(item_id)
+    return {"models": sorted(models, key=lambda m: m["id"]), "workflows": workflows,
+            "domains": [domains[name] for name in sorted(domains)], "total_active_docs": total}
 
 
 def _filter_map_domain(map_text: str, domain: str) -> str:
@@ -167,7 +180,7 @@ class EngramMCPServer:
         if name == "mem_context":
             return build_context(self, args, request_id=request_id)
         for key, value in args.items():
-            if key in {"text", "actor", "domain", "kind", "review_by", "stakes"}:
+            if key in {"text", "actor", "domain", "kind", "review_by", "stakes", "source_chat"}:
                 if not isinstance(value, str):
                     raise ValueError(f"{key} must be a string")
             elif key == "entities":
@@ -190,13 +203,29 @@ class EngramMCPServer:
             except FileNotFoundError:
                 horizon = ""
             try:
-                map_text = safe_read_text(self.vault_path, map_path)
+                map_text, map_stat = safe_read_text_with_stat(self.vault_path, map_path)
             except FileNotFoundError:
-                map_text = ""
+                map_text, map_stat = "", None
             raw_domain = args.get("domain")
             domain = str(raw_domain).strip() or None if raw_domain is not None else None
             include_map = _boolean_arg(args, "include_map") or bool(domain)
-            models, domains, total_active = _summarize_map(map_text)
+            # Read metadata from the published generation without refreshing the index.
+            try:
+                with _connect_ro(self.index.vault_path, self.index.db_path, immutable=True) as conn:
+                    if map_stat and self.index._indexed_map_stamp(conn) != _file_stamp(map_stat):
+                        # build-map may publish an updated date without changing any MAP entry.
+                        # Stat the manifest once and hydrate only changed files in a private overlay.
+                        self.index._apply_readonly_changes(conn, documents_only=True)
+                    rows = conn.execute(
+                        "SELECT id, scope, domain, kind, COALESCE(NULLIF(summary, ''), title), review_by "
+                        "FROM docs WHERE status = 'active' AND scope IN ('node', 'model') "
+                        "ORDER BY updated DESC, id ASC"
+                    )
+                    metadata = _summarize_metadata(rows)
+            except VaultBoundaryError:
+                raise
+            except (OSError, sqlite3.Error):
+                metadata = _summarize_metadata(_map_metadata(map_text))
             map_bytes = len(map_text.encode("utf-8"))
             returned_map = ""
             if include_map:
@@ -206,9 +235,7 @@ class EngramMCPServer:
                 "vault": self.vault_path.name,
                 "mode": self.mode,
                 "pending_count": len(pending),
-                "total_active_docs": total_active,
-                "models": models,
-                "domains": domains,
+                **metadata,
                 "map_included": include_map,
                 "map_bytes": map_bytes,
                 "scan_errors": [asdict(e) for e in scan_errors],
@@ -219,7 +246,8 @@ class EngramMCPServer:
                 recent = sorted(pending, key=lambda c: (c.created_at, c.capture_id), reverse=True)[:15]
                 out["pending_recent"] = [
                     {"id": c.capture_id, "created_at": c.created_at[:10], "actor": c.actor,
-                     "kind": c.kind, "domain": c.domain, "summary": " ".join(c.text.split())[:100]}
+                     "kind": c.kind, "domain": c.domain, "summary": " ".join(c.text.split())[:100],
+                     **({"source_chat": c.source_chat} if c.source_chat is not None else {})}
                     for c in recent
                 ]
             if not include_map:
@@ -240,7 +268,7 @@ class EngramMCPServer:
             limit=int(args.get("limit", 8)),
             inline_bodies=inline_bodies,
         )
-        hits = [asdict(hit) for hit in res.hits]
+        hits = [_record_dict(hit) for hit in res.hits]
         for hit, body in zip(hits, res.inline_bodies):
             hit["body"] = body
         return {
@@ -316,6 +344,7 @@ class EngramMCPServer:
                     "review_by": doc.review_by,
                     "superseded_by": doc.superseded_by,
                     "source_ref": doc.source_ref,
+                    **({"source_chat": doc.source_chat} if doc.source_chat is not None else {}),
                     "links": list(doc.links),
                     "has_history": bool(doc.history_body),
                     "body": body,
@@ -323,7 +352,7 @@ class EngramMCPServer:
                 }
             cap, cap_errors = first_match(("captures/inbox",))
             if isinstance(cap, CaptureRecord):
-                return {"source_type": "capture", **asdict(cap),
+                return {"source_type": "capture", **_record_dict(cap),
                         "scan_errors": [asdict(e) for e in (*doc_errors, *cap_errors)]}
             if doc_errors or cap_errors:
                 errors = [asdict(e) for e in (*doc_errors, *cap_errors)]
@@ -341,6 +370,7 @@ class EngramMCPServer:
         stakes = args.get("stakes") or "normal"
         force = _boolean_arg(args, "force")
 
+        origin = {"source_chat": args["source_chat"]} if "source_chat" in args else {}
         validated = validate_capture_input(
             mode=self.mode,
             text=text,
@@ -350,6 +380,7 @@ class EngramMCPServer:
             entities=entities,
             review_by=review_by,
             stakes=stakes,
+            **origin,
         )
 
         dup: dict[str, object] | None = None
@@ -364,6 +395,7 @@ class EngramMCPServer:
                     domain=validated["clean_domain"],
                     review_by=review_by,
                     entities=validated["clean_entities"],
+                    source_chat=validated["source_chat"],
                 )
             if dup is None:
                 rec = write_capture(
@@ -376,6 +408,7 @@ class EngramMCPServer:
                     entities=entities,
                     review_by=review_by,
                     stakes=stakes,
+                    **origin,
                 )
 
         if dup is not None:
@@ -431,6 +464,7 @@ class EngramMCPServer:
             "rel_path": rec.rel_path,
             "origin_tier": rec.origin_tier,
             "kind": rec.kind,
+            **({"source_chat": rec.source_chat} if rec.source_chat is not None else {}),
             "stakes": rec.stakes,
             "indexed_immediately": indexed_immediately,
             "embed_error": embed_error,

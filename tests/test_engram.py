@@ -1470,7 +1470,7 @@ updated: 2026-12-10
         try:
             ver = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()[0]
             cached = conn.execute("SELECT content_hash FROM embedding_cache WHERE content_hash = 'deadbeef'").fetchone()
-            self.assertEqual(ver, "4")
+            self.assertEqual(ver, "5")
             self.assertIsNotNone(cached)
         finally:
             conn.close()

@@ -4,17 +4,17 @@ from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
 Mode = Literal["ro", "capture", "rw"]
-NodeKind = Literal["entity", "preference", "decision", "thread", "reference", "model"]
-CaptureKind = Literal["fact", "decision", "preference", "thought", "thread"]
+NodeKind = Literal["entity", "preference", "decision", "thread", "reference", "model", "workflow"]
+CaptureKind = Literal["fact", "decision", "preference", "thought", "thread", "workflow"]
 Stakes = Literal["normal", "high"]
 OriginTier = Literal["direct", "radar"]
 
 VALID_MODES: frozenset[str] = frozenset({"ro", "capture", "rw"})
 VALID_NODE_KINDS: frozenset[str] = frozenset(
-    {"entity", "preference", "decision", "thread", "reference"}
+    {"entity", "preference", "decision", "thread", "reference", "workflow"}
 )
 VALID_CAPTURE_KINDS: frozenset[str] = frozenset(
-    {"fact", "decision", "preference", "thought", "thread"}
+    {"fact", "decision", "preference", "thought", "thread", "workflow"}
 )
 VALID_STAKES: frozenset[str] = frozenset({"normal", "high"})
 REVIEW_REQUIRED_KINDS: frozenset[str] = frozenset({"thread", "decision"})
@@ -88,6 +88,7 @@ class DocRecord:
     mtime_ns: int
     aliases: tuple[str, ...] = ()
     no_embed: bool = False
+    source_chat: str | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,7 @@ class CaptureRecord:
     text: str
     content_hash: str
     mtime_ns: int
+    source_chat: str | None = None
 
 
 @dataclass(frozen=True)
@@ -123,6 +125,7 @@ class RecallHit:
     snippet: str
     linked_ids: tuple[str, ...] = field(default_factory=tuple)
     via_graph: bool = False
+    source_chat: str | None = None
 
 
 class SyncResult(TypedDict):

@@ -19,6 +19,7 @@ from .vault import (
     ALLOWED_ROOT_FILES,
     extract_wikilinks,
     is_valid_date,
+    normalize_source_chat,
     parse_frontmatter,
     render_map,
     safe_read_text,
@@ -31,6 +32,7 @@ from .vault import (
 MAX_HORIZON_LINES = 60
 MAX_SUMMARY_LEN = 100
 MAX_ARCHIVED_SUMMARY_LEN = 140
+MAX_ACTIVE_NODE_BYTES = 12_000
 STALE_NODE_DAYS = 90
 MODEL_REVIEW_DAYS = 180
 NEAR_DUPLICATE_THRESHOLD = 0.92
@@ -74,6 +76,7 @@ def lint_vault(
     model_review_days: int = MODEL_REVIEW_DAYS,
     duplicate_threshold: float = NEAR_DUPLICATE_THRESHOLD,
     check_duplicates: bool = True,
+    max_node_bytes: int = MAX_ACTIVE_NODE_BYTES,
 ) -> list[LintIssue]:
     with ExitStack() as stack:
         try:
@@ -83,11 +86,11 @@ def lint_vault(
         except OSError as exc:
             return [LintIssue("error", "INSPECTION_BLOCKED", ".", f"Could not inspect vault root: {exc}")]
         return _lint_generation(vault_path, today, stale_node_days, model_review_days, duplicate_threshold,
-                                check_duplicates)
+                                check_duplicates, max_node_bytes)
 
 
 def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, model_review_days: int,
-                     duplicate_threshold: float, check_duplicates: bool) -> list[LintIssue]:
+                     duplicate_threshold: float, check_duplicates: bool, max_node_bytes: int) -> list[LintIssue]:
     issues: list[LintIssue] = []
     today_str = today or dt.date.today().isoformat()
     today_date = dt.date.fromisoformat(today_str) if is_valid_date(today_str) else dt.date.today()
@@ -234,6 +237,14 @@ def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, 
                 )
 
     for d in docs:
+        if d.status == "active" and d.scope in {"node", "model"}:
+            active_bytes = len(d.active_body.encode("utf-8"))
+            if active_bytes > max_node_bytes:
+                issues.append(LintIssue(
+                    "warning", "NODE_TOO_LARGE", d.rel_path,
+                    f"active_body is {active_bytes} bytes (> {max_node_bytes}); "
+                    "split into a hub node and focused child nodes linked via [[...]]",
+                ))
         full_path = vault_path / d.rel_path
         try:
             meta, _ = parse_frontmatter(safe_read_text(vault_path, full_path))
@@ -315,6 +326,11 @@ def _lint_generation(vault_path: Path, today: str | None, stale_node_days: int, 
                     f"review_by must be YYYY-MM-DD, got '{d.review_by}'",
                 )
             )
+        if meta.get("source_chat") not in (None, ""):
+            try:
+                normalize_source_chat(meta["source_chat"])
+            except ValueError as exc:
+                issues.append(LintIssue("error", "BAD_FRONTMATTER", d.rel_path, str(exc)))
         if "aliases" in meta and meta["aliases"] not in (None, ""):
             raw_aliases = meta["aliases"]
             if not isinstance(raw_aliases, list) or any(

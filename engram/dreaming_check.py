@@ -89,6 +89,7 @@ def check_vault(vault_path: Path) -> int:
                     "scan_errors": scan_errors,
                     "overdue_reviews": overdue,
                     "stale_nodes": stale_nodes,
+                    "oversized_nodes": sum(i.code == "NODE_TOO_LARGE" for i in issues),
                     "near_duplicates": near_duplicates,
                     "lint_errors": errors,
                     "weekly_sweep": is_sunday,

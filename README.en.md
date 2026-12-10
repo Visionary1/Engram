@@ -61,19 +61,30 @@ Active decisions and open threads require a review date (`review_by`). Run `lint
 - Active notes without a review date whose last update was more than 90 days ago, or more than 180 days for model notes.
 - Overlong summaries, a `HORIZON.md` longer than 60 lines, and potential duplicates among documents with comparable embeddings.
 
+An active note or model over 12,000 UTF-8 bytes triggers a `NODE_TOO_LARGE` warning. The count excludes its `## History` section. Keep an overview in the original note and link to separate notes for detailed steps. This warning alone does not wake the Dreaming writer.
+
 A `stakes: high` capture retains its importance marker. The designated writer can flag a decision for human review during consolidation.
 
 ### 5. Read the overview before opening individual notes
 
 An agent can get the overview and relevant records in one `mem_context` call. The response defaults to a 9,000-byte limit.
 
-1. Call it without arguments for the current overview from `HORIZON.md`, model notes, document counts by domain, and summaries of recent pending captures. Add `orient: true` and a `domain` to include that section of the map.
+1. Call it without arguments for the current overview from `HORIZON.md`, model notes, up to ten procedures (`workflow`), document counts by domain, and summaries of recent pending captures. Each domain also lists up to four recent document IDs. With no usable index, the list follows map order. Add `orient: true` and a `domain` to include that section of the map.
 2. Pass a `query` to search. Up to three top hits include their bodies. Other hits carry short snippets. If a long body must be shortened, Engram shows the passage around a matching term when available. Add `orient: true` to get the overview in the same response.
 3. When you know the record IDs, pass up to ten in `ids` to read them together. A shortened body is marked `body_truncated`.
 
 People and scripts can still use the `orient`, `recall`, `read` and `capture` CLI commands.
 
 Search uses words and three-character sequences (trigrams), accounts for differences in spacing, and can match Korean and English names when a document lists them as aliases. Optional embeddings add a ranking by meaning. Reciprocal rank fusion (RRF) combines the ranks from the result lists. Use `--hops 1` with `recall` to follow a document link one step.
+
+Use the `workflow` kind for a repeatable procedure, such as a release checklist. To find procedures later, pass `kind: "workflow"` to `mem_context` with a query. In the example below, `source_chat` identifies the conversation where the team agreed on the steps. Give the conversation identifier on one line, up to 200 characters. Use `source_ref` on a canonical note for a file or document citation.
+
+```sh
+engram --vault "$VAULT" --no-embed capture "Run tests and record the results before release." --kind workflow --source-chat release-meeting
+engram --vault "$VAULT" digest --title "Session notes"
+```
+
+The `digest` command prints a short Markdown overview for session-start instructions. It includes the current focus, models, procedures and recent documents by domain. The default limits are 20 lines and 1,200 bytes. Adjust them with `--max-lines` and `--max-bytes`.
 
 ### 6. Search locally and verify backups by restoring them
 
@@ -110,7 +121,7 @@ engram --vault "$VAULT" --no-embed lint
 
 Look for the sentence you captured in the `recall` output. `build-map` generates the canonical directory (`MAP.md`), and `lint` checks vault integrity (returning exit code `1` on errors). Pending captures are searchable immediately, even before Dreaming consolidates them.
 
-Run the following command to rebuild the SQLite index (`.index/engram.db`) from your notes and pending captures. It reuses valid cached embeddings.
+Run the following command to rebuild the SQLite index (`.index/engram.db`) from your notes and pending captures. It reuses valid cached embeddings. A read-only server can still search a vault with a version 4 index. Switch your write-capable servers to the new version, then run `reindex` once with write access to upgrade to version 5 and retain both embedding caches.
 
 ```sh
 engram --vault "$VAULT" --no-embed reindex --rebuild

@@ -11,6 +11,7 @@ import stat as stat_mod
 import secrets
 import subprocess
 import tempfile
+import unicodedata
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -43,6 +44,25 @@ HTML_CODE_START_RE = re.compile(r"^ {0,3}<(?:pre|code)(?=[\s/>]|$)", re.IGNORECA
 ALLOWED_ROOT_FILES = frozenset({"HORIZON.md", "MAP.md", ".gitignore"})
 ALLOWED_ROOT_DIRS = frozenset({"nodes", "models", "captures", "archive", ".index", ".git"})
 MIGRATION_MARKER = ".engram-migration-recovery.json"
+
+
+_MISSING = object()
+_INVALID_CHAT = object()
+
+
+def _has_chat_controls(text: str) -> bool:
+    return any(unicodedata.category(ch) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for ch in text)
+
+
+def normalize_source_chat(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("source_chat must be a string")
+    if _has_chat_controls(value):
+        raise ValueError("source_chat must be a single line without control characters")
+    value = value.strip()
+    if not 1 <= len(value) <= 200:
+        raise ValueError("source_chat must contain 1 to 200 characters")
+    return value
 
 
 def is_valid_date(value: str | None) -> bool:
@@ -167,8 +187,34 @@ def _split_yaml_inline_list(inner: str) -> list[str]:
     return items
 
 
+def _source_chat_scalar(raw: str) -> object:
+    # Read this typed field before the generic frontmatter parser strips controls
+    # and coerces plain scalars. Quoting preserves numeric conversation IDs.
+    value = _strip_yaml_comment(raw)
+    if value.startswith(('"', "'")):
+        # Only whitespace and a separated YAML comment may follow the closing quote.
+        suffix = raw.strip(" \t")[len(value):]
+        if not re.fullmatch(r"(?:[ \t]+#.*)?", suffix) or _has_chat_controls(value):
+            return _INVALID_CHAT
+    elif _has_chat_controls(raw):
+        return _INVALID_CHAT
+    if value.lower() in {"", "null", "none", "\x7e"}:
+        return None
+    if value.startswith('"'):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return _INVALID_CHAT
+    if value.startswith("'"):
+        return _unquote_yaml_scalar(value) if re.fullmatch(r"'(?:[^']|'')*'", value) else _INVALID_CHAT
+    if (value.startswith(("[", "{", "|", ">")) or value.lower() in {"true", "false"}
+            or re.fullmatch(r"[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?", value)):
+        return _INVALID_CHAT
+    return value
+
+
 def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
-    lines = raw.removeprefix("\ufeff").splitlines()
+    lines = raw.removeprefix("\ufeff").splitlines(keepends=True)
     if not lines or lines[0].strip() != "---":
         return {}, raw
     end_idx = None
@@ -182,10 +228,15 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
 
     meta: dict[str, Any] = {}
     current_list_key: str | None = None
+    preceding_source_chat = False
     for line in lines[1:end_idx]:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        if preceding_source_chat and (line[:1].isspace() or ":" not in stripped or re.match(r"^-(?:\s|$)", line)):
+            meta["source_chat"] = _INVALID_CHAT  # A multiline scalar or collection.
+            continue
+        preceding_source_chat = False
         if current_list_key is not None and re.match(r"^\s*-(?:\s|$)", line):
             raw_item = _strip_yaml_comment(re.sub(r"^\s*-\s*", "", line, count=1))
             if not isinstance(meta.get(current_list_key), list):
@@ -200,6 +251,11 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
             continue
         key, val = stripped.split(":", 1)
         key = _unquote_yaml_scalar(key.strip())
+        if key == "source_chat":
+            raw_value = line.rstrip("\r\n").split(":", 1)[1]
+            meta[key] = _source_chat_scalar(raw_value) if key not in meta else _INVALID_CHAT
+            preceding_source_chat = True
+            continue
         val = _strip_yaml_comment(val)
         if key == "no_embed":
             if key in meta:
@@ -225,7 +281,7 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
         else:
             meta[key] = val
 
-    body = "\n".join(lines[end_idx + 1 :]).lstrip("\n")
+    body = "\n".join("".join(lines[end_idx + 1 :]).splitlines()).lstrip("\n")
     return meta, body
 
 
@@ -567,6 +623,12 @@ def load_doc(vault_path: Path, path: Path, *, expected_stamp: str | None = None,
     review_by = str(meta["review_by"]) if meta.get("review_by") else None
     superseded_by = str(meta["superseded_by"]) if meta.get("superseded_by") else None
     source_ref = str(meta["source_ref"]) if meta.get("source_ref") else None
+    source_chat = None
+    if meta.get("source_chat") not in (None, ""):
+        try:
+            source_chat = normalize_source_chat(meta["source_chat"])
+        except ValueError:
+            pass  # Lint reports invalid optional metadata. Keep the document readable.
     raw_aliases = meta.get("aliases")
     if isinstance(raw_aliases, list):
         aliases = tuple(
@@ -593,6 +655,7 @@ def load_doc(vault_path: Path, path: Path, *, expected_stamp: str | None = None,
         status=status,  # type: ignore[arg-type]
         superseded_by=superseded_by,
         source_ref=source_ref,
+        source_chat=source_chat,
         active_body=active_body,
         history_body=history_body,
         links=links,
@@ -676,11 +739,12 @@ def _scan_paths(
     return dict(sorted(paths.items())), errors
 
 
-def scan_index_files(vault_path: Path) -> tuple[dict[str, str], list[ScanError]]:
+def scan_index_files(vault_path: Path, *, include_captures: bool = True) -> tuple[dict[str, str], list[ScanError]]:
     """Stat visible index inputs in the same order used by the full parsers."""
     files: dict[str, str] = {}
     errors: list[ScanError] = []
-    for bucket in ("nodes", "models", "archive", "captures/inbox"):
+    buckets = ("nodes", "models", "archive") + (("captures/inbox",) if include_captures else ())
+    for bucket in buckets:
         capture = bucket == "captures/inbox"
         paths, blocked = _scan_paths(vault_path, vault_path / bucket, ".json" if capture else ".md",
                                      recursive=not capture)
@@ -743,6 +807,7 @@ def load_capture(vault_path: Path, path: Path, *, expected_stamp: str | None = N
         review_by=str(data["review_by"]) if data.get("review_by") else None,
         entities=entities,
         text=text,
+        source_chat=normalize_source_chat(data["source_chat"]) if data.get("source_chat") is not None else None,
         content_hash=sha256_text(embed_basis),
         mtime_ns=stat.st_mtime_ns,
     )
@@ -791,6 +856,7 @@ def validate_capture_input(
     entities: list[str] | tuple[str, ...] | None = None,
     review_by: str | None = None,
     stakes: Stakes = "normal",
+    source_chat: object = _MISSING,
 ) -> dict[str, Any]:
     if mode not in VALID_MODES:
         raise ValueError(f"Invalid mode: {mode}")
@@ -810,7 +876,7 @@ def validate_capture_input(
 
     if kind == "decision" and not spec.allow_decision_capture:
         raise PermissionError(
-            f"Mode '{mode}' cannot emit kind='decision'; use observation kinds (fact/thought/thread/preference)"
+            f"Mode '{mode}' cannot emit kind='decision'; choose a capture kind allowed by this mode"
         )
     effective_stakes: Stakes = stakes if spec.allow_high_stakes else "normal"
     safe_actor = re.sub(r"[^a-zA-Z0-9_-]+", "-", actor.strip().lower()).strip("-") or "agent"
@@ -824,6 +890,7 @@ def validate_capture_input(
         "spec": spec,
         "cleaned_text": cleaned_text,
         "safe_actor": safe_actor,
+        "source_chat": None if source_chat is _MISSING else normalize_source_chat(source_chat),
         "clean_domain": clean_domain,
         "clean_entities": clean_entities,
         "effective_stakes": effective_stakes,
@@ -843,6 +910,7 @@ def write_capture(
     entities: list[str] | tuple[str, ...] | None = None,
     review_by: str | None = None,
     stakes: Stakes = "normal",
+    source_chat: object = _MISSING,
 ) -> CaptureRecord:
     validated = validate_capture_input(
         mode=mode,
@@ -853,6 +921,7 @@ def write_capture(
         entities=entities,
         review_by=review_by,
         stakes=stakes,
+        source_chat=source_chat,
     )
     spec = validated["spec"]
     cleaned_text: str = validated["cleaned_text"]
@@ -875,6 +944,8 @@ def write_capture(
         "entities": list(clean_entities),
         "text": cleaned_text,
     }
+    if validated["source_chat"] is not None:
+        payload["source_chat"] = validated["source_chat"]
     inbox = vault_path / "captures/inbox"
     with open_vault_dir(vault_path, inbox, create=True) as fd:
         while True:
@@ -900,6 +971,7 @@ def write_capture(
         review_by=review_by,
         entities=clean_entities,
         text=cleaned_text,
+        source_chat=validated["source_chat"],
         content_hash=content_hash,
         mtime_ns=stat.st_mtime_ns,
     )

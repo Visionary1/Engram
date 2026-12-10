@@ -6,6 +6,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
+from .digest import build_digest
 from .embeddings import EmbeddingError, GeminiEmbedder
 from .index import EngramIndex
 from .lint import lint_vault
@@ -43,6 +44,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_orient.add_argument("--domain", default=None)
     p_orient.add_argument("--include-map", action="store_true")
 
+    p_digest = sub.add_parser("digest", help="Print a bounded, read-only vault summary")
+    p_digest.add_argument("--max-lines", type=int, default=20)
+    p_digest.add_argument("--max-bytes", type=int, default=1200)
+    p_digest.add_argument("--title", default="Engram digest")
+
     p_recall = sub.add_parser("recall", help="Search vault")
     p_recall.add_argument("query")
     p_recall.add_argument("--domain", default=None)
@@ -61,6 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--domain", default=None)
     p_cap.add_argument("--entities", nargs="*", default=[])
     p_cap.add_argument("--review-by", default=None)
+    p_cap.add_argument("--source-chat", help="Short label identifying the originating conversation")
     p_cap.add_argument("--stakes", default="normal")
     p_cap.add_argument("--force", action="store_true")
 
@@ -90,6 +97,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"{args.cmd} requires --mode rw")
     if args.cmd == "check-embed" and args.no_embed:
         parser.error("check-embed requires embeddings to be enabled")
+
+    if args.cmd == "digest":
+        if args.max_lines < 0 or args.max_bytes < 0:
+            parser.error("digest limits must be non-negative")
+        server = EngramMCPServer(vault_path, mode="ro")
+        result = build_digest(server.orient({}), max_lines=args.max_lines, max_bytes=args.max_bytes, title=args.title)
+        sys.stdout.buffer.write(result.encode("utf-8"))
+        return 0
 
     if args.cmd == "init":
         init_vault(vault_path, args.domains, init_git=not args.no_git)
@@ -184,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
                 "stakes": args.stakes,
                 "actor": args.actor,
                 "force": args.force,
+                **({"source_chat": args.source_chat} if args.source_chat is not None else {}),
             },
         )
     else:

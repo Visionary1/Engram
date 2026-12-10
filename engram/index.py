@@ -23,6 +23,7 @@ from .embeddings import EmbeddingError, GeminiEmbedder, dot_product
 from .types import CaptureRecord, DocRecord, EmbedConfig, RecallHit, RecallResult, ScanError, SyncResult
 from .vault import (
     VaultBoundaryError,
+    _file_stamp,
     iter_markdown_lines,
     load_index_file,
     scan_index_files,
@@ -36,7 +37,7 @@ from .vault import (
 
 TOKEN_RE = re.compile(r"[0-9A-Za-z가-힣_]+")
 COMPACT_SEP_RE = re.compile(r"[^0-9A-Za-z가-힣]+")
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
 RRF_K = 40.0
 _FLOAT_ITEMSIZE = array.array("f").itemsize
 
@@ -189,7 +190,8 @@ CREATE TABLE IF NOT EXISTS docs (
     active_body TEXT NOT NULL,
     history_body TEXT NOT NULL,
     content_hash TEXT NOT NULL,
-    mtime_ns INTEGER NOT NULL
+    mtime_ns INTEGER NOT NULL,
+    source_chat TEXT
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts_word USING fts5(
@@ -233,7 +235,8 @@ CREATE TABLE IF NOT EXISTS captures (
     entities_json TEXT NOT NULL,
     text TEXT NOT NULL,
     content_hash TEXT NOT NULL,
-    mtime_ns INTEGER NOT NULL
+    mtime_ns INTEGER NOT NULL,
+    source_chat TEXT
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS captures_fts_word USING fts5(
@@ -299,7 +302,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if not conn.in_transaction:
         conn.execute("BEGIN")
     if "docs" in tables and current_ver != SCHEMA_VERSION:
-        # Upgrade derived index tables in place while preserving embedding_cache.
+        # Upgrade derived index tables in place while preserving both embedding caches and query recency.
         for tbl in (
             "file_manifest",
             "docs",
@@ -539,17 +542,11 @@ def _connect_ro(vault_path: Path, db_path: Path, *, immutable: bool = True):
             yield conn
 
 
-def _reusable_embeddings(old: sqlite3.Connection | None, live_hashes: set[str]):
-    # The caller holds the writer lock. Read only the old generation while building
-    # the new one, retaining valid vectors (also for a rebuild with --no-embed).
+def _old_cache_rows(old: sqlite3.Connection | None, query: str):
     if old is None:
         return
     try:
-        for row in old.execute("SELECT content_hash, model, dim, vec FROM embedding_cache"):
-            content_hash, model, dim, blob = row
-            if (content_hash in live_hashes and isinstance(model, str) and model
-                    and isinstance(dim, int) and _decode_vec(blob, dim) is not None):
-                yield content_hash, model, dim, blob
+        yield from old.execute(query)
     except sqlite3.DatabaseError as exc:
         # A missing or corrupt cache is rebuildable. I/O, lock, and active-journal
         # failures must propagate so they cannot silently discard a healthy cache.
@@ -558,6 +555,25 @@ def _reusable_embeddings(old: sqlite3.Connection | None, live_hashes: set[str]):
         if str(exc).startswith(("no such table:", "no such column:")):
             return
         raise
+
+
+def _reusable_embeddings(old: sqlite3.Connection | None, live_hashes: set[str]):
+    # The writer lock protects both caches while the new generation is built.
+    for content_hash, model, dim, blob in _old_cache_rows(
+        old, "SELECT content_hash, model, dim, vec FROM embedding_cache"
+    ):
+        if (content_hash in live_hashes and isinstance(model, str) and model
+                and isinstance(dim, int) and _decode_vec(blob, dim) is not None):
+            yield content_hash, model, dim, blob
+
+
+def _reusable_query_embeddings(old: sqlite3.Connection | None):
+    rows = _old_cache_rows(old, "SELECT query_hash, model, dim, vec, last_used FROM query_embedding_cache "
+                                "ORDER BY last_used DESC, rowid DESC LIMIT 256")
+    for key, model, dim, blob, last_used in reversed(list(rows)):
+        if (isinstance(key, bytes) and len(key) == 32 and isinstance(model, str) and model
+                and isinstance(dim, int) and _decode_vec(blob, dim) is not None and isinstance(last_used, int)):
+            yield key, model, dim, blob, last_used
 
 
 def _fts_word_query(query: str, columns: str | None = None) -> str | None:
@@ -1013,6 +1029,17 @@ class EngramIndex:
             "scan_errors": [asdict(error) for error in errors],
         }
 
+    def _map_stamp(self) -> str:
+        try:
+            return _file_stamp((self.vault_path / "MAP.md").lstat())
+        except FileNotFoundError:
+            return ""
+
+    @staticmethod
+    def _indexed_map_stamp(conn: sqlite3.Connection) -> str | None:
+        row = conn.execute("SELECT value FROM schema_meta WHERE key='indexed_map_stamp'").fetchone()
+        return row[0] if row else None
+
     def _clean_sync(self, *, embed_missing: bool):
         # Shared probe only. A writer repeats the inventory under its exclusive
         # lock, so an older probe cannot roll back a newer sync.
@@ -1021,6 +1048,8 @@ class EngramIndex:
                 with _database_target(self.vault_path, self.db_path) as (_, entries):
                     if any(entries[s] is not None for s in _DB_SUFFIXES[1:]):
                         return None  # Let the writer retire an idle legacy journal.
+                if self._indexed_map_stamp(conn) != self._map_stamp():
+                    return None  # Publish a fresh MAP stamp with the verified document generation.
                 previous = _manifest(conn)
                 files, errors = scan_index_files(self.vault_path)
                 if errors or len(previous) != len(files) or any(
@@ -1062,6 +1091,7 @@ class EngramIndex:
                     full_scan = False
             except (FileNotFoundError, sqlite3.Error):
                 pass  # A new index or schema upgrade must read all source files.
+        map_stamp = self._map_stamp()
         files, errors = scan_index_files(self.vault_path)
         changes = _index_changes(self.vault_path, previous, files, errors)
         info = self._sync_info(files, changes.errors)
@@ -1075,11 +1105,15 @@ class EngramIndex:
                               "captures", "captures_fts_word", "captures_fts_tri"):
                     conn.execute(f"DELETE FROM {table}")
             self._publish_changes(conn, changes)
+            conn.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('indexed_map_stamp', ?)",
+                         (map_stamp,))
             if force_rebuild:
                 hashes = {row[0] for row in conn.execute(
                     "SELECT content_hash FROM docs WHERE no_embed=0 UNION SELECT content_hash FROM captures"
                 )}
                 conn.executemany("INSERT INTO embedding_cache VALUES (?, ?, ?, ?)", _reusable_embeddings(old, hashes))
+                conn.executemany("INSERT INTO query_embedding_cache VALUES (?, ?, ?, ?, ?)",
+                                 _reusable_query_embeddings(old))
             return info, self._collect_missing_embeddings(conn) if embed_missing else []
 
     def sync(self, *, force_rebuild: bool = False, embed_missing: bool = False) -> SyncResult:
@@ -1132,8 +1166,8 @@ class EngramIndex:
             """
             INSERT OR REPLACE INTO docs
             (id, rel_path, scope, domain, kind, title, aliases_json, no_embed, summary, updated, review_by,
-             status, superseded_by, source_ref, active_body, history_body, content_hash, mtime_ns)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             status, superseded_by, source_ref, active_body, history_body, content_hash, mtime_ns, source_chat)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 d.id,
@@ -1154,6 +1188,7 @@ class EngramIndex:
                 d.history_body,
                 d.content_hash,
                 d.mtime_ns,
+                d.source_chat,
             ),
         )
         conn.execute("DELETE FROM docs_fts_word WHERE id = ?", (d.id,))
@@ -1179,8 +1214,8 @@ class EngramIndex:
             """
             INSERT OR REPLACE INTO captures
             (capture_id, rel_path, created_at, actor, origin_tier, kind, domain, stakes,
-             review_by, entities_json, text, content_hash, mtime_ns)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             review_by, entities_json, text, content_hash, mtime_ns, source_chat)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 c.capture_id,
@@ -1196,6 +1231,7 @@ class EngramIndex:
                 c.text,
                 c.content_hash,
                 c.mtime_ns,
+                c.source_chat,
             ),
         )
         conn.execute("DELETE FROM captures_fts_word WHERE capture_id = ?", (c.capture_id,))
@@ -1332,14 +1368,23 @@ class EngramIndex:
         """Validated read-only base plus a private, memory-only delta if necessary."""
         with (vault_generation_lock(self.vault_path),
               _connect_ro(self.vault_path, self.db_path, immutable=immutable) as conn):
-            previous = _manifest(conn)
+            dirty = self._apply_readonly_changes(conn)
+            yield conn, _OverlayRanks() if dirty else False
+
+    def _apply_readonly_changes(self, conn: sqlite3.Connection, *, documents_only: bool = False) -> bool:
+        """Overlay changed files on an open, locked connection without touching disk."""
+        previous = _manifest(conn)
+        if documents_only:
+            previous = {path: value for path, value in previous.items() if not path.startswith("captures/inbox/")}
+            files, errors = scan_index_files(self.vault_path, include_captures=False)
+        else:
             files, errors = scan_index_files(self.vault_path)
-            changes = _index_changes(self.vault_path, previous, files, errors)
-            if changes.errors:
-                raise _IncompleteScan("Vault scan incomplete")
-            if changes.dirty:
-                self._build_overlay(conn, changes)
-            yield conn, _OverlayRanks() if changes.dirty else False
+        changes = _index_changes(self.vault_path, previous, files, errors)
+        if changes.errors:
+            raise _IncompleteScan("Vault scan incomplete")
+        if changes.dirty:
+            self._build_overlay(conn, changes)
+        return changes.dirty
 
     def _build_overlay(self, conn: sqlite3.Connection, changes: _IndexChanges) -> None:
         # TEMP tables shadow the immutable main schema only on this connection.
@@ -1686,6 +1731,7 @@ class EngramIndex:
                         status=row["status"],
                         updated=row["updated"],
                         review_by=row["review_by"],
+                        source_chat=row["source_chat"],
                         score=final_score,
                         signals=signals[(stype, item_id)],
                         snippet=_make_snippet(basis or row["summary"], snippet_terms),
@@ -1707,6 +1753,7 @@ class EngramIndex:
                         status="pending",
                         updated=row["created_at"][:10],
                         review_by=row["review_by"],
+                        source_chat=row["source_chat"],
                         score=final_score,
                         signals=signals[(stype, item_id)],
                         snippet=_make_snippet(row["text"], snippet_terms),
@@ -1890,6 +1937,7 @@ class EngramIndex:
         domain: str | None = None,
         review_by: str | None = None,
         entities: tuple[str, ...] = (),
+        source_chat: str | None = None,
     ) -> dict[str, object] | None:
         """Exact-only duplicate check (0 API calls). Never suppresses semantic-only matches or high-stakes captures."""
         if stakes == "high":
@@ -1916,7 +1964,8 @@ class EngramIndex:
 
         # Inbox coverage has precedence over nodes regardless of traversal order.
         # Only fresh records participate, including source files sharing an ID.
-        matches = [entry for entry in current.values() if norm_new in entry.facts]
+        matches = [entry for entry in current.values()
+                   if norm_new in entry.facts and (source_chat is None or source_chat == entry.record.source_chat)]
         for entry in matches:
             cap = entry.record
             if isinstance(cap, CaptureRecord) and _capture_covered_by_inbox(

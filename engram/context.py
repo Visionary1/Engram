@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .index import _connect_ro, body_match_offset
-from .types import CaptureRecord, ScanError
+from .types import VALID_CAPTURE_KINDS, VALID_NODE_KINDS, CaptureRecord, ScanError
 from .vault import (
     _file_stamp,
     _scan_paths,
@@ -28,7 +28,7 @@ CONTEXT_PROPERTIES = {
     "ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 10},
     "orient": {"type": "boolean", "description": "Include orientation. Defaults on when query and ids are absent."},
     "domain": {"type": "string", "minLength": 1},
-    "kind": {"type": "string", "enum": ["entity", "preference", "decision", "thread", "reference", "model", "fact", "thought"]},
+    "kind": {"type": "string", "enum": sorted(VALID_NODE_KINDS | VALID_CAPTURE_KINDS | {"model"})},
     "include_map": {"type": "boolean", "default": False},
     "include_pending": {"type": "boolean", "default": True, "description": "List recent captures in orientation."},
     "include_history": {"type": "boolean", "default": False},
@@ -150,7 +150,8 @@ class ItemReader:
             if self.history and doc.history_body:
                 body = (body + "\n\n" + doc.history_body).strip()
             return {"id": doc.id, "source_type": "doc", "title": doc.title, "kind": doc.kind,
-                    "domain": doc.domain, "updated": doc.updated, "summary": doc.summary, "body": body}
+                    "domain": doc.domain, "updated": doc.updated, "summary": doc.summary, "body": body,
+                    **({"source_chat": doc.source_chat} if doc.source_chat is not None else {})}
         return None
 
     def get(self, target: str) -> dict:
@@ -160,7 +161,8 @@ class ItemReader:
         cap = self.capture(target)
         if cap:
             return {"id": target, "source_type": "capture", "kind": cap.kind, "domain": cap.domain,
-                    "updated": cap.created_at, "actor": cap.actor, "body": cap.text}
+                    "updated": cap.created_at, "actor": cap.actor, "body": cap.text,
+                    **({"source_chat": cap.source_chat} if cap.source_chat is not None else {})}
         if self.history and not target.startswith("archive/"):
             doc = self.document("archive/" + target)
             if doc is not None:
@@ -222,11 +224,11 @@ def _orientation(budget: Budget, source: dict, ceiling: int) -> None:
         key: source[key] for key in ("mode", "pending_count", "total_active_docs", "map_included", "map_bytes")
     }
     orient["vault"] = source["vault"][:128]
-    for field in ("models", "domains", "pending_recent"):
+    for field in ("models", "workflows", "domains", "pending_recent"):
         if field in source:
             orient[field] = []
     # A small complete orientation should use every available byte before resorting to quotas.
-    fields = ["domains", "models", "horizon"]
+    fields = ["domains", "models", "workflows", "horizon"]
     if source["map_included"]:
         fields.append("map")
     if "pending_recent" in source:
@@ -239,7 +241,7 @@ def _orientation(budget: Budget, source: dict, ceiling: int) -> None:
         budget.out["orient"] = orient
 
     # Reserve room for the horizon and recent observations before an unusually large map.
-    for field in ("pending_recent", "domains", "models"):
+    for field in ("pending_recent", "domains", "models", "workflows"):
         if source.get(field):
             orient[field + "_omitted"] = len(source[field])
     if source["map_included"]:
@@ -253,7 +255,7 @@ def _orientation(budget: Budget, source: dict, ceiling: int) -> None:
         orient["pending_recent_omitted"] -= len(orient["pending_recent"])
     remaining = ceiling - budget.size()
     budget.text(orient, "horizon", source["horizon"], budget.size() + remaining * 3 // 5)
-    for field in ("domains", "models"):
+    for field in ("workflows", "domains", "models"):
         for row in source[field]:
             if not budget.append(orient[field], row, ceiling - (128 if source["map_included"] else 0)):
                 break
@@ -274,7 +276,7 @@ def _items(budget: Budget, rows: list[dict], key: str, ceiling: int, *,
     body_reserve = min(sum(len(row.get("body", "")) * 2 for row in rows),
                        max(0, ceiling - budget.size()) // 3) if body_count else 0
     for row in rows:
-        compact = {k: (v[:180] if isinstance(v, str) and k != "id" else v)
+        compact = {k: (v[:180] if isinstance(v, str) and k not in {"id", "source_chat"} else v)
                    for k, v in row.items() if k != "body" and (k != "snippet" or "body" not in row or debug)}
         if any(compact[k] != row[k] for k in compact):
             budget.out["truncated"] = True
@@ -324,6 +326,8 @@ def build_context(server: EngramMCPServer, args: dict, *, request_id: Any) -> di
         for hit in recall["hits"]:
             row = {k: hit[k] for k in ("id", "source_type", "title", "summary", "domain", "kind",
                                        "updated", "review_by", "snippet")}
+            if "source_chat" in hit:
+                row["source_chat"] = hit["source_chat"]
             if "body" in hit:
                 row["body"] = hit["body"]
             if args.get("debug"):
