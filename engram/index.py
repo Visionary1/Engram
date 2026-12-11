@@ -1079,6 +1079,48 @@ def _index_changes(vault: Path, previous: dict[str, tuple[str, str]],
     return _IndexChanges(files, changed, removed, touched, publish, errors)
 
 
+def _memory_multiplier(row: sqlite3.Row, today: str) -> float:
+    if row["status"] != "active":
+        return 0.70
+    if is_valid_date(row["review_by"]) and row["review_by"] < today:
+        return 0.90
+    return 1.0
+
+
+def _graph_bonuses(direct: dict[str, float], adjacency: dict[str, set[str]], rows: dict[str, sqlite3.Row],
+                  today: str, hops: int) -> list[tuple[str, str, float]]:
+    ranked = sorted(((item_id, score * _memory_multiplier(rows[item_id], today))
+                     for item_id, score in direct.items()), key=lambda item: (-item[1], item[0]))
+    seeds = ranked[:5]
+    if not seeds or seeds[-1][1] <= 0:
+        return []
+    min_seed_score = seeds[-1][1]
+    seed_cap = max(0.0, min_seed_score - 1e-4)
+    frontier = {item_id for item_id, _ in seeds}
+    visited = set(frontier)
+    bonuses = []
+    for hop in range(1, hops + 1):
+        next_frontier: set[str] = set()
+        raw_bonus = (0.35 / hop) / (RRF_K + 5)
+        pure_graph_cap = min(seed_cap, min_seed_score * (0.85 / hop))
+        for src in sorted(frontier):
+            for neighbor in sorted(adjacency.get(src, ())):
+                if neighbor in visited or neighbor not in rows:
+                    continue
+                visited.add(neighbor)
+                next_frontier.add(neighbor)
+                multiplier = _memory_multiplier(rows[neighbor], today)
+                if neighbor in direct:
+                    remaining = max(0.0, seed_cap - direct[neighbor] * multiplier)
+                else:
+                    remaining = pure_graph_cap
+                bonus = min(raw_bonus, remaining / multiplier)
+                if bonus > 0.0:
+                    bonuses.append((neighbor, f"graph_hop{hop}", bonus))
+        frontier = next_frontier
+    return bonuses
+
+
 class EngramIndex:
     def __init__(
         self,
@@ -1767,51 +1809,13 @@ class EngramIndex:
                 add_signal(key, "semantic", 1.35 / (RRF_K + rank))
                 signals[key]["cosine"] = round(sim, 4)
 
-        def memory_multiplier(row: sqlite3.Row) -> float:
-            if row["status"] != "active":
-                return 0.70
-            if is_valid_date(row["review_by"]) and row["review_by"] < today:
-                return 0.90
-            return 1.0
-
-        direct_memory_scores = sorted(
-            (
-                (item_id, sc * memory_multiplier(all_memory_rows[item_id]))
-                for (stype, item_id), sc in scores.items()
-                if stype == "memory"
-            ),
-            key=lambda kv: (-kv[1], kv[0]),
-        )
-        seed_memories = [item_id for item_id, _ in direct_memory_scores[:5]]
-        min_seed_score = direct_memory_scores[min(4, len(direct_memory_scores) - 1)][1] if direct_memory_scores else 0.0
-
         via_graph_ids: set[str] = set()
-        if hops > 0 and seed_memories and min_seed_score > 0.0:
-            frontier = set(seed_memories)
-            visited = set(seed_memories)
-            seed_cap = max(0.0, min_seed_score - 1e-4)
-            for hop in range(1, hops + 1):
-                next_frontier: set[str] = set()
-                raw_bonus = (0.35 / hop) / (RRF_K + 5)
-                pure_graph_cap = min(seed_cap, min_seed_score * (0.85 / hop))
-                for src in sorted(frontier):
-                    for nbr in sorted(adj.get(src, ())):
-                        if nbr in visited:
-                            continue
-                        if nbr not in memory_rows:
-                            continue
-                        visited.add(nbr)
-                        next_frontier.add(nbr)
-                        nbr_mult = memory_multiplier(all_memory_rows[nbr])
-                        cur_eff = scores.get(("memory", nbr), 0.0) * nbr_mult
-                        if ("memory", nbr) not in scores:
-                            via_graph_ids.add(nbr)
-                            eff_bonus = min(raw_bonus, pure_graph_cap / nbr_mult)
-                        else:
-                            eff_bonus = min(raw_bonus, max(0.0, (seed_cap - cur_eff) / nbr_mult))
-                        if eff_bonus > 0.0:
-                            add_signal(("memory", nbr), f"graph_hop{hop}", eff_bonus)
-                frontier = next_frontier
+        if hops:
+            direct = {item_id: score for (source, item_id), score in scores.items() if source == "memory"}
+            for item_id, signal, bonus in _graph_bonuses(direct, adj, memory_rows, today, hops):
+                if item_id not in direct:
+                    via_graph_ids.add(item_id)
+                add_signal(("memory", item_id), signal, bonus)
 
         window = _extract_query_date_range(query, today_date)
         hits: list[RecallHit] = []
@@ -1826,7 +1830,7 @@ class EngramIndex:
                         bonus = 0.015 if start == end == event else 0.010
                         signals[(stype, item_id)]["temporal_match"] = bonus
                         raw_score += bonus
-                final_score = round(raw_score * memory_multiplier(row), 6)
+                final_score = round(raw_score * _memory_multiplier(row, today), 6)
                 basis = row["active_body"]
                 if include_history and row["history_body"]:
                     basis = f"{basis}\n{row['history_body']}"
