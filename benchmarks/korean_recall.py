@@ -150,7 +150,10 @@ def engine_identity():
         source.update(path.relative_to(ROOT).as_posix().encode() + b"\0")
         source.update(hashlib.sha256(path.read_bytes()).digest())
     identity = {"engine_source_sha256": source.hexdigest(), "engine_commit": None, "engine_diff_sha256": None}
-    checkout = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=ROOT, capture_output=True, text=True)
+    try:
+        checkout = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=ROOT, capture_output=True, text=True)
+    except FileNotFoundError:
+        return identity
     if checkout.returncode == 0 and Path(checkout.stdout.strip()).resolve() == ROOT:
         identity["engine_commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         delta = subprocess.check_output(["git", "diff", "--no-ext-diff", "--binary", "HEAD", "--", "engram"], cwd=ROOT)

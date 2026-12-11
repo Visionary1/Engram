@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -14,6 +15,13 @@ spec.loader.exec_module(evaluation)
 
 
 class KoreanRecallTests(unittest.TestCase):
+    def test_exported_source_without_git_reports_content_identity(self):
+        with patch.object(evaluation.subprocess, "run", side_effect=FileNotFoundError):
+            identity = evaluation.engine_identity()
+        self.assertRegex(identity["engine_source_sha256"], r"^[a-f0-9]{64}$")
+        self.assertIsNone(identity["engine_commit"])
+        self.assertIsNone(identity["engine_diff_sha256"])
+
     def test_one_turn_separate_corpora_and_evidence(self):
         proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "--split", "all", "--details", "--repeats", "1"],
                               check=True, capture_output=True, timeout=60)
