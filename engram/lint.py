@@ -220,7 +220,7 @@ def _lint_generation(vault_path: Path, today: str | None, stale_memory_days: int
             )
 
     all_ids = {d.id for d in memories}
-    memory_scan_blocked = any(e.code == "INSPECTION_BLOCKED" for e in memory_errors) or any(
+    memory_scan_blocked = bool(memory_errors) or any(
         p in {"memories", "lenses", "dormant"} or p.startswith(("memories/", "lenses/", "dormant/"))
         for p in blocked_paths
     )

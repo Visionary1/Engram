@@ -61,6 +61,23 @@ class IndexRegressionTests(unittest.TestCase):
                     expected.extend(f"life/far{i}" for i in range(3))
                 self.assertEqual(ids, expected)
 
+    def test_unreadable_memory_suppresses_only_inventory_based_lint(self):
+        target = self.memory.with_name("lamp.md")
+        target.write_text(self.memory.read_text())
+        self.memory.write_text(self.memory.read_text() + "[[life/lamp]]\n")
+        (self.vault / "COMPASS.md").write_text("[[life/lamp]]\n")
+        write_atlas(self.vault)
+
+        def errors():
+            return {(issue.path, issue.code) for issue in lint_vault(self.vault)
+                    if issue.severity == "error"}
+
+        target.write_bytes(b"\xff")
+        self.assertEqual(errors(), {("memories/life/lamp.md", "BAD_MEMORY")})
+        target.unlink()
+        self.assertEqual(errors(), {("memories/life/note.md", "BROKEN_LINK"),
+                                    ("COMPASS.md", "BROKEN_LINK"), ("ATLAS.md", "ATLAS_DRIFT")})
+
     def files(self):
         return {
             path.name: (path.stat().st_mtime_ns, path.read_bytes())
