@@ -25,7 +25,7 @@ from .vault import (
     vault_generation_lock,
     validate_capture_input,
     validate_vault_path,
-    write_trace,
+    _publish_validated_trace,
 )
 
 SERVER_NAME = "engram"
@@ -428,18 +428,7 @@ class EngramMCPServer:
                     source_chat=validated["source_chat"],
                 )
             if dup is None:
-                rec = write_trace(
-                    self.vault_path,
-                    mode=self.mode,
-                    text=text,
-                    actor=actor,
-                    kind=kind,
-                    domain=domain,
-                    entities=entities,
-                    review_by=review_by,
-                    stakes=stakes,
-                    **origin,
-                )
+                rec = _publish_validated_trace(self.vault_path, validated, kind=kind, review_by=review_by)
 
         if dup is not None:
             related = self.index.find_related_memories(

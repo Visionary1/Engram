@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, TypedDict
 
 from .types import (
     MODE_CAPABILITIES,
@@ -27,6 +27,7 @@ from .types import (
     TraceRecord,
     DocRecord,
     Mode,
+    ModeSpec,
     ScanError,
     Stakes,
 )
@@ -1004,6 +1005,19 @@ def scan_traces(vault_path: Path) -> list[TraceRecord]:
     records, _ = scan_traces_with_errors(vault_path)
     return records
 
+
+class _ValidatedCapture(TypedDict):
+    spec: ModeSpec
+    cleaned_text: str
+    safe_actor: str
+    source_chat: str | None
+    clean_domain: str | None
+    clean_entities: tuple[str, ...]
+    effective_stakes: Stakes
+    embed_basis: str
+    content_hash: str
+
+
 def validate_capture_input(
     *,
     mode: Mode,
@@ -1015,7 +1029,7 @@ def validate_capture_input(
     review_by: str | None = None,
     stakes: Stakes = "normal",
     source_chat: object = _MISSING,
-) -> dict[str, Any]:
+) -> _ValidatedCapture:
     if mode not in VALID_MODES:
         raise ValueError(f"Invalid mode: {mode}")
     spec = MODE_CAPABILITIES[mode]
@@ -1083,6 +1097,12 @@ def write_trace(
         stakes=stakes,
         source_chat=source_chat,
     )
+    return _publish_validated_trace(vault_path, validated, kind=kind, review_by=review_by)
+
+
+def _publish_validated_trace(
+    vault_path: Path, validated: _ValidatedCapture, *, kind: CaptureKind, review_by: str | None,
+) -> TraceRecord:
     spec = validated["spec"]
     cleaned_text: str = validated["cleaned_text"]
     safe_actor: str = validated["safe_actor"]
