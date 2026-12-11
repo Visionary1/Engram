@@ -72,6 +72,35 @@ class SourceTraceTests(unittest.TestCase):
         with closing(sqlite3.connect(self.server.index.db_path)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM traces").fetchone()[0], 0)
 
+    def test_large_provenance_list_preserves_documents_and_reports_omissions(self):
+        ids = [f"trc_20300101T000000Z_example_{i:032x}" for i in range(150)]
+        self.write_note("source_trace_ids: " + json.dumps(ids) + "\n")
+        self.write_note(name=self.note.with_name("second.md"))
+        for maximum in (2000, 9000, 32000):
+            with self.subTest(maximum=maximum):
+                packet = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": "mem_context", "arguments": {
+                              "ids": ["demo/note", "demo/second"], "max_bytes": maximum}}}
+                reply = self.server.handle_message(packet)
+                wire = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+                self.assertLessEqual(len(wire), maximum)
+                data = json.loads(reply["result"]["content"][0]["text"])
+                self.assertEqual([row["id"] for row in data["items"]], ["demo/note", "demo/second"])
+                for row in data["items"]:
+                    self.assertEqual(row["body"], "Example conclusion.")
+                first = data["items"][0]
+                visible = first["source_trace_ids"]
+                self.assertTrue(visible)
+                self.assertEqual(visible, ids[:len(visible)])
+                if maximum == 32000:
+                    self.assertEqual(visible, ids)
+                    self.assertNotIn("source_trace_ids_omitted", first)
+                    self.assertFalse(data["truncated"])
+                else:
+                    self.assertLess(len(visible), len(ids))
+                    self.assertEqual(first["source_trace_ids_omitted"], len(ids) - len(visible))
+                    self.assertTrue(data["truncated"])
+
     def test_invalid_and_missing_sources(self):
         self.trace("fresh/id.json", "trc_b", "An example")
         for value in ("scalar", "null", "['']", '[" a"]', "[false]", "[123]", "[a/b]", "['a\\b']",

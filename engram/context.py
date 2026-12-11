@@ -357,6 +357,7 @@ def _items(budget: Budget, rows: list[dict], key: str, ceiling: int, *,
         return
     out = budget.out[key]
     bodies = []
+    source_lists = []
     omitted = key + "_omitted"
     budget.out[omitted] = len(rows)
     body_count = sum("body" in row for row in rows)
@@ -365,15 +366,35 @@ def _items(budget: Budget, rows: list[dict], key: str, ceiling: int, *,
                        max(0, ceiling - budget.size()) // 3) if body_count else 0
     for row in rows:
         compact = {k: v for k, v in row.items() if k != "body"}
+        sources = compact.get("source_trace_ids")
+        if sources:
+            compact.update(source_trace_ids=[], source_trace_ids_omitted=len(sources))
         if "body" in row:
             compact.update(body="", body_truncated=True)
         if not budget.append(out, compact, ceiling - body_reserve):
             break
+        if sources:
+            source_lists.append((compact, sources))
         if "body" in row:
             bodies.append((compact, row["body"]))
     budget.out[omitted] -= len(out)
     if not budget.out[omitted]:
         del budget.out[omitted]
+    # Keep each document readable even when its evidence list exceeds the whole reply.
+    for item, sources in source_lists:
+        available = ceiling - body_reserve - budget.size()
+        visible = item["source_trace_ids"]
+        for source_id in sources:
+            cost = _wire_bytes(source_id) + bool(visible)
+            if cost > available:
+                break
+            visible.append(source_id)
+            available -= cost
+        if len(visible) == len(sources):
+            del item["source_trace_ids_omitted"]
+        else:
+            item["source_trace_ids_omitted"] = len(sources) - len(visible)
+            budget.out["truncated"] = True
     # Mutate the existing rows in place so hydration never changes result order.
     def body_cost(pair: tuple[dict, str]) -> int:
         body = pair[1]
