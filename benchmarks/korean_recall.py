@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import math
 import statistics
@@ -73,7 +74,7 @@ def request(proc, method, params):
     return reply["result"], elapsed, len(raw)
 
 
-def score(domain, case, hits):
+def score(domain, case, hits, expected_date=None):
     category, query, slug, evidence, *obsolete = case
     top = hits[:3]
     gold = f"{domain}/{slug}" if slug else None
@@ -82,10 +83,14 @@ def score(domain, case, hits):
 
     matched = [row for row in hits if row["id"] == gold]
     supported = bool(evidence) and any(visible(row, evidence) for row in matched)
+    grounded = category == "time" and bool(expected_date) and any(
+        row.get("occurred_on") == expected_date and visible(row, evidence) for row in matched
+    )
     top_ids = [row["id"] for row in top]
     obsolete_seen = any(visible(row, old) for old in obsolete for row in hits)
     return {"category": category, "query": query, "gold_id": gold, "gold_evidence": evidence,
             "top3": top_ids, "id_hit": gold in top_ids, "evidence": supported,
+            **({"gold_occurred_on": expected_date, "time_grounded_evidence": grounded} if category == "time" else {}),
             "top3_evidence": any(row["id"] == gold and visible(row, evidence) for row in top),
             "superseded_only": obsolete_seen and not supported, "false_positive": gold is None and bool(hits)}
 
@@ -96,6 +101,8 @@ def quality(rows):
         return sum(row[key] for row in population) / len(population) if population else None
     return {"top3_id_recall": rate(answerable, "id_hit"), "evidence_included_rate": rate(answerable, "evidence"),
             "top3_evidence_rate": rate(answerable, "top3_evidence"),
+            "time_grounded_evidence_rate": rate([row for row in rows if row["category"] == "time"],
+                                                "time_grounded_evidence"),
             "evidence_given_hit": rate([row for row in answerable if row["id_hit"]], "evidence"),
             "superseded_only_rate": rate([row for row in rows if row["category"] == "correction"], "superseded_only"),
             "no_answer_fp_rate": rate([row for row in rows if not row["gold_id"]], "false_positive")}
@@ -103,6 +110,7 @@ def quality(rows):
 
 def evaluate(vault, fixture, repeats, details):
     build_vault(vault, fixture)
+    event_dates = {slug: date for slug, _, date in fixture["timeline"]["events"]}
     timings, sizes, rows = [], [], []
     with subprocess.Popen([sys.executable, "-B", __file__, "--serve", str(vault)], cwd=ROOT,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
@@ -114,7 +122,8 @@ def evaluate(vault, fixture, repeats, details):
                     data = json.loads(reply["content"][0]["text"])
                     if size > 9000 or data.get("scan_errors"):
                         raise RuntimeError(f"Unexpected response: {size} bytes, {data.get('scan_errors')}")
-                    row = score(fixture["domain"], case, data["hits"])
+                    expected_date = event_dates[case[2]] if case[0] == "time" else None
+                    row = score(fixture["domain"], case, data["hits"], expected_date)
                     if run == 0:
                         rows.append(row)
                     elif rows[index] != row:
@@ -134,6 +143,22 @@ def evaluate(vault, fixture, repeats, details):
                             for k in sorted({row["category"] for row in rows})}, **({"cases": rows} if details else {})}
 
 
+def engine_identity():
+    # An exported source tree has no commit metadata. Its content digest still identifies the code.
+    source = hashlib.sha256()
+    for path in sorted((ROOT / "engram").rglob("*.py")):
+        source.update(path.relative_to(ROOT).as_posix().encode() + b"\0")
+        source.update(hashlib.sha256(path.read_bytes()).digest())
+    identity = {"engine_source_sha256": source.hexdigest(), "engine_commit": None, "engine_diff_sha256": None}
+    checkout = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=ROOT, capture_output=True, text=True)
+    if checkout.returncode == 0 and Path(checkout.stdout.strip()).resolve() == ROOT:
+        identity["engine_commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        delta = subprocess.check_output(["git", "diff", "--no-ext-diff", "--binary", "HEAD", "--", "engram"], cwd=ROOT)
+        if delta:
+            identity["engine_diff_sha256"] = hashlib.sha256(delta).hexdigest()
+    return identity
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, default=5)
@@ -145,7 +170,9 @@ def main():
         return serve(args.serve)
     if args.repeats < 1:
         parser.error("--repeats must be positive")
-    fixtures = json.loads((HERE / "korean_recall_cases.json").read_text(encoding="utf-8"))
+    fixture_bytes = (HERE / "korean_recall_cases.json").read_bytes()
+    fixtures = json.loads(fixture_bytes)
+    identity = engine_identity()
     with tempfile.TemporaryDirectory() as directory:
         report = {split: evaluate(Path(directory) / split, fixture, args.repeats, args.details)
                   for split, fixture in fixtures.items() if args.split in (split, "all")}
@@ -153,6 +180,8 @@ def main():
     if args.details:
         command += " --details"
     print(json.dumps({"reference_date": REFERENCE_DATE.isoformat(), "repeats": args.repeats,
+                      **identity, "fixture_sha256": hashlib.sha256(fixture_bytes).hexdigest(),
+                      "evaluator_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                       "command": command, "splits": report},
                      ensure_ascii=False, indent=2))
 

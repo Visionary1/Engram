@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -19,6 +20,10 @@ class KoreanRecallTests(unittest.TestCase):
         report = json.loads(proc.stdout)
         self.assertEqual(report["reference_date"], "2033-04-17")
         self.assertEqual(set(report["splits"]), {"dev", "holdout"})
+        self.assertEqual(report["evaluator_sha256"], hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
+        fixture = SCRIPT.with_name("korean_recall_cases.json").read_bytes()
+        self.assertEqual(report["fixture_sha256"], hashlib.sha256(fixture).hexdigest())
+        self.assertRegex(report["engine_source_sha256"], "^[a-f0-9]{64}$")
         questions = set()
         for split in report["splits"].values():
             self.assertEqual(set(split["by_category"]),
@@ -26,6 +31,7 @@ class KoreanRecallTests(unittest.TestCase):
             self.assertLessEqual(split["no_answer_fp_rate"], 1 / 3)
             self.assertGreaterEqual(len({r["gold_id"] for r in split["cases"] if r["category"] == "time"}), 4)
             self.assertEqual(split["superseded_only_rate"], 0)
+            self.assertEqual(split["time_grounded_evidence_rate"], 1)
             self.assertEqual(split["samples"], split["queries"])
             self.assertLessEqual(split["wire_bytes"]["max"], 9000)
             for case in split["cases"]:
@@ -50,6 +56,18 @@ class KoreanRecallTests(unittest.TestCase):
         self.assertFalse(row["id_hit"])
         self.assertFalse(row["top3_evidence"])
         self.assertTrue(row["evidence"])
+
+    def test_date_and_answer_must_share_the_gold_row(self):
+        case = ["time", "질문", "leaf", "근거 문장"]
+        hits = [{"id": "grove/leaf", "body": "근거 문장", "updated": "2032-05"},
+                {"id": "grove/other", "occurred_on": "2032-05", "snippet": "근거 문장"}]
+        for wrong in (None, "2032-05-01"):
+            hits[0]["occurred_on"] = wrong
+            result = evaluation.score("grove", case, hits, "2032-05")
+            self.assertTrue(result["evidence"])
+            self.assertFalse(result["time_grounded_evidence"])
+        hits[0]["occurred_on"] = "2032-05"
+        self.assertTrue(evaluation.score("grove", case, hits, "2032-05")["time_grounded_evidence"])
 
     def test_correct_id_does_not_imply_visible_evidence(self):
         case = ["correction", "질문", "gate", "확정 문장", "철회 문장"]
