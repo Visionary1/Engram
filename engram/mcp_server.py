@@ -235,7 +235,7 @@ class EngramMCPServer:
             include_atlas = _boolean_arg(args, "include_atlas") or bool(domain)
             # Read metadata from the published generation without refreshing the index.
             try:
-                with _connect_ro(self.index.vault_path, self.index.db_path, immutable=True) as conn:
+                with _connect_ro(self.index.vault_path, self.index.db_path) as conn:
                     if atlas_stat and self.index._indexed_atlas_stamp(conn) != _file_stamp(atlas_stat):
                         # build-atlas may publish an updated date without changing any ATLAS entry.
                         # Stat the manifest once and hydrate only changed files in a private overlay.

@@ -11,6 +11,8 @@ import math
 import os
 import re
 import sqlite3
+import shutil
+import tempfile
 import stat
 import unicodedata
 import uuid
@@ -29,6 +31,7 @@ from .vault import (
     load_index_file,
     scan_index_files,
     open_vault_dir,
+    open_vault_file,
     is_valid_date,
     scan_traces_with_errors,
     scan_memories_with_errors,
@@ -488,16 +491,25 @@ def _has_current_schema(conn: sqlite3.Connection) -> bool:
     return version is not None and version[0] == SCHEMA_VERSION
 
 
+class _UncheckpointedIndex(sqlite3.OperationalError):
+    pass
+
+
 @contextlib.contextmanager
 def _embedding_cache_writer(vault_path: Path, db_path: Path):
     # Only sync may create an index or migrate its derived tables.
-    with _database_target(vault_path, db_path) as (_, entries):
-        if entries[""] is None:
-            yield None
-            return
-        with contextlib.closing(sqlite3.connect(db_path.as_uri() + "?mode=rw", uri=True, timeout=15)) as conn, conn:
-            conn.execute("BEGIN")
-            yield conn if _has_current_schema(conn) else None
+    try:
+        with _read_locked_database(vault_path, db_path, live_wal=True) as snapshot:
+            current = _has_current_schema(snapshot)
+    except (FileNotFoundError, _UncheckpointedIndex):
+        current = False
+    if not current:
+        yield None
+        return
+    with (_database_target(vault_path, db_path),
+          contextlib.closing(sqlite3.connect(db_path.as_uri() + "?mode=rw", uri=True, timeout=15)) as conn, conn):
+        conn.execute("BEGIN")
+        yield conn if _has_current_schema(conn) else None
 
 
 def _check_readonly_rebuild_source(expected: os.stat_result, entries) -> None:
@@ -594,7 +606,7 @@ def _write_index(vault_path: Path, db_path: Path, *, rebuild: bool):
                 if publish_in_place:
                     # One SQLite transaction publishes the complete staged DB.
                     # Idle external handles will still point to the current inode.
-                    with _read_locked_database(vault_path, staged, immutable=True) as source:
+                    with _read_locked_database(vault_path, staged) as source:
                         source.backup(old)
                 else:
                     if old is not None:
@@ -609,17 +621,32 @@ def _write_index(vault_path: Path, db_path: Path, *, rebuild: bool):
 
 
 @contextlib.contextmanager
-def _read_locked_database(vault_path: Path, db_path: Path, *, immutable: bool):
+def _read_locked_database(vault_path: Path, db_path: Path, *, live_wal: bool = False):
     # Even mode=ro may touch WAL/SHM, so disk-read-only clients use immutable=1
     # on a checkpointed index with Engram writers excluded for the entire read.
-    with _database_target(vault_path, db_path) as (_, entries):
+    with _database_target(vault_path, db_path) as (directory_fd, entries), contextlib.ExitStack() as stack:
         if entries[""] is None:
             raise FileNotFoundError(db_path)
-        uri = db_path.absolute().as_uri() + "?mode=ro"
-        if immutable:
-            if any(entries[suffix] and entries[suffix].st_size for suffix in ("-wal", "-journal")):
-                raise sqlite3.OperationalError("Index has an active journal; checkpointed snapshot unavailable")
-            uri += "&immutable=1"
+        uri = db_path.absolute().as_uri() + "?mode=ro&immutable=1"
+        if entries["-journal"] and entries["-journal"].st_size:
+            raise _UncheckpointedIndex("Index has an active rollback journal")
+        if entries["-wal"] and entries["-wal"].st_size:
+            if not live_wal:
+                raise _UncheckpointedIndex("Index has an active WAL; checkpointed snapshot unavailable")
+            # SQLite may update shared memory even on a read-only handle. Replay the WAL
+            # privately so a schema change committed only in the log is visible.
+            private = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "snapshot.db"
+            for suffix in ("", "-wal"):
+                with (open_vault_file(vault_path, db_path.with_name(db_path.name + suffix)) as source,
+                      private.with_name(private.name + suffix).open("wb") as target):
+                    if _file_stamp(os.fstat(source.fileno())) != _file_stamp(entries[suffix]):
+                        raise _UncheckpointedIndex("Index changed before WAL snapshot")
+                    shutil.copyfileobj(source, target)
+            for suffix in ("", "-wal"):
+                entry = _regular_entry(directory_fd, db_path.name + suffix)
+                if entry is None or _file_stamp(entry) != _file_stamp(entries[suffix]):
+                    raise _UncheckpointedIndex("Index changed during WAL snapshot")
+            uri = private.as_uri() + "?mode=ro"
         with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA temp_store=MEMORY")
@@ -627,9 +654,9 @@ def _read_locked_database(vault_path: Path, db_path: Path, *, immutable: bool):
 
 
 @contextlib.contextmanager
-def _connect_ro(vault_path: Path, db_path: Path, *, immutable: bool = True):
+def _connect_ro(vault_path: Path, db_path: Path, *, live_wal: bool = False):
     with _vault_lock(vault_path, ".sync.lock", shared=True):
-        with _read_locked_database(vault_path, db_path, immutable=immutable) as conn:
+        with _read_locked_database(vault_path, db_path, live_wal=live_wal) as conn:
             yield conn
 
 
@@ -1219,7 +1246,7 @@ class EngramIndex:
         full_scan = True
         if not force_rebuild:
             try:
-                with _read_locked_database(self.vault_path, self.db_path, immutable=True) as conn:
+                with _read_locked_database(self.vault_path, self.db_path) as conn:
                     previous = _manifest(conn)
                     full_scan = False
             except (FileNotFoundError, sqlite3.Error):
@@ -1462,7 +1489,7 @@ class EngramIndex:
                 self._query_vectors.move_to_end(key)
         if vector is None:
             try:
-                with _connect_ro(self.vault_path, self.db_path, immutable=self.read_only) as conn:
+                with _connect_ro(self.vault_path, self.db_path, live_wal=not self.read_only) as conn:
                     row = conn.execute(
                         "SELECT vec FROM query_embedding_cache WHERE query_hash=? AND model=? AND dim=?", key,
                     ).fetchone()
@@ -1524,10 +1551,10 @@ class EngramIndex:
             return {}
 
     @contextlib.contextmanager
-    def _readonly_snapshot(self, *, immutable: bool = True):
+    def _readonly_snapshot(self, *, live_wal: bool = False):
         """Validated read-only base plus a private, memory-only delta if necessary."""
         with (vault_generation_lock(self.vault_path),
-              _connect_ro(self.vault_path, self.db_path, immutable=immutable) as conn):
+              _connect_ro(self.vault_path, self.db_path, live_wal=live_wal) as conn):
             dirty = self._apply_readonly_changes(conn)
             yield conn, _OverlayRanks() if dirty else False
 
@@ -1963,12 +1990,12 @@ class EngramIndex:
             # The generation synchronized before embedding can be gone or replaced.
             try:
                 with (vault_generation_lock(self.vault_path),
-                      _connect_ro(self.vault_path, self.db_path, immutable=False) as conn):
+                      _connect_ro(self.vault_path, self.db_path, live_wal=True) as conn):
                     conn.execute("BEGIN")
                     if _has_current_schema(conn):
                         vectors = self._load_vec_map_from_conn(conn) if q_vec is not None else {}
                         return search(conn, vec_map=vectors)
-            except FileNotFoundError:
+            except (FileNotFoundError, _UncheckpointedIndex):
                 pass  # Read the current vault files below.
 
         vectors = self._load_vec_map_ro() if q_vec is not None else {}
@@ -1986,7 +2013,7 @@ class EngramIndex:
         if limit <= 0:
             return []
         try:
-            with self._readonly_snapshot(immutable=self.read_only) as (conn, overlay):
+            with self._readonly_snapshot(live_wal=not self.read_only) as (conn, overlay):
                 memory_rows = {
                     row["id"]: row
                     for row in conn.execute("SELECT id, title, summary, domain, kind, content_hash, no_embed FROM memories WHERE status = 'active'")

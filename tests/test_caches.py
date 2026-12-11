@@ -105,6 +105,49 @@ class CacheTests(unittest.TestCase):
                 self.assertEqual(result.scan_errors, ())
                 self.assertEqual(self.disk_state(), expected)
 
+    def test_legacy_wal_replacement_is_unchanged_after_cache_and_search(self):
+        db_path = self.idx.db_path
+        donor = self.vault.parent / "donor.db"
+        shutil.copyfile(db_path, donor)
+        with contextlib.closing(sqlite3.connect(donor)) as old:
+            self.assertEqual(old.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+            old.execute("PRAGMA wal_autocheckpoint=0")
+            old.execute("DROP INDEX memories_occurred_on")
+            old.execute("ALTER TABLE memories DROP COLUMN occurred_on")
+            old.execute("UPDATE schema_meta SET value='6' WHERE key='schema_version'")
+            old.commit()
+            # The checkpoint still identifies itself as current. Only the WAL knows it is v6.
+            pending = {suffix: Path(str(donor) + suffix).read_bytes() for suffix in ("", "-wal", "-shm")}
+        clean = {"": donor.read_bytes()}
+        for state in (clean, {key: pending[key] for key in ("", "-wal")}, pending):
+            for operation in ("query", "batch"):
+                with self.subTest(sidecars=len(state)-1, operation=operation):
+                    self.idx.sync(force_rebuild=True)
+                    idx = EngramIndex(self.vault, self.config)
+                    expected = {}
+                    def fingerprint():
+                        return {name: (stamp, hashlib.sha256(data).hexdigest())
+                                for name, (stamp, data) in self.disk_state().items()}
+
+                    def swap(*args, **kwargs):
+                        for suffix, data in state.items():
+                            Path(str(db_path) + suffix).write_bytes(data)
+                        expected.update(fingerprint())
+                        return self.vector if operation == "query" else [self.vector] * len(args[0])
+
+                    if operation == "query":
+                        with patch.object(idx.embedder, "embed", side_effect=swap):
+                            self.assertEqual(idx.recall("green prism").hits[0].id, "life/item")
+                    else:
+                        with patch.object(idx.embedder, "embed_batch", side_effect=swap):
+                            self.assertEqual(idx.sync(embed_missing=True)["embedded_now"], 0)
+                    self.assertTrue(expected)
+                    self.assertEqual(fingerprint(), expected)
+                    ro = EngramIndex(self.vault, EmbedConfig(enabled=False), read_only=True)
+                    self.assertEqual(ro.recall("green prism").hits[0].id, "life/item")
+                    idx.find_related_memories("green prism")
+                    self.assertEqual(fingerprint(), expected)
+
     def test_query_model_dim_and_invalid_disk_entry(self):
         with patch.object(GeminiEmbedder, "embed", return_value=self.vector) as embed:
             self.idx._query_vector("query", persist=True)

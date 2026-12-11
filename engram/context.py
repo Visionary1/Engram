@@ -117,7 +117,7 @@ class ItemReader:
             self.fresh_complete = not errors
             self.trace_files = {p.relative_to(self.root): _file_stamp(st) for p, st in files.items()}
             try:
-                with _connect_ro(self.root, self.server.index.db_path, immutable=True) as conn:
+                with _connect_ro(self.root, self.server.index.db_path) as conn:
                     rows = conn.execute("SELECT rel_path, stamp, record_id FROM file_manifest "
                                         "WHERE rel_path GLOB 'traces/fresh/*'")
                     self.trace_manifest = {path: (stamp, item_id) for path, stamp, item_id in rows}
