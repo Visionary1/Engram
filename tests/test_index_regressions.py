@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from engram import cli
+from engram import _sqlite_worker, cli
 from engram.embeddings import EmbeddingError, GeminiEmbedder
 from engram.index import EngramIndex
 from engram.lint import lint_vault
@@ -524,7 +524,6 @@ os._exit(0)
         cfg = EmbedConfig(model="test", dim=2, enabled=True)
         idx = EngramIndex(self.vault, cfg)
         vector = array.array("f", [1.0, 0.0])
-        run = subprocess.run
         cache_write_locked = []
         network_unlocked = []
 
@@ -536,10 +535,10 @@ os._exit(0)
                     return False
                 return True
 
-        def observe_writer(command, **kwargs):
-            if "write" in command:
+        def observe_writer(operation, *args):
+            if operation == "write":
                 cache_write_locked.append(not lock_available())
-            return run(command, **kwargs)
+            return _sqlite_worker.request(operation, *args)
 
         def embed(texts, **kwargs):
             available = lock_available()
@@ -548,7 +547,7 @@ os._exit(0)
                 self.idx.sync(force_rebuild=True)
             return [vector] * len(texts)
 
-        with patch("engram.index.subprocess.run", side_effect=observe_writer), patch.object(idx.embedder, "embed_batch", side_effect=embed):
+        with patch("engram.index._sqlite_io", side_effect=observe_writer), patch.object(idx.embedder, "embed_batch", side_effect=embed):
             self.assertEqual(idx.sync(embed_missing=True)["embedded_now"], 1)
         self.assertEqual(network_unlocked, [True])
         self.assertEqual(cache_write_locked, [True])

@@ -12,8 +12,6 @@ import os
 import re
 import sqlite3
 import tempfile
-import subprocess
-import sys
 import stat
 import unicodedata
 import uuid
@@ -24,6 +22,7 @@ from threading import Lock
 from pathlib import Path
 
 from ._sqlite_io import index_stamps
+from ._sqlite_worker import request as _sqlite_io
 from .embeddings import EmbeddingError, GeminiEmbedder, dot_product
 from .types import TraceRecord, DocRecord, EmbedConfig, RecallHit, RecallResult, ScanError, SyncResult
 from .vault import (
@@ -516,18 +515,8 @@ def _commit_cache_rows(db_path, directory_fd, stamps, kind, model, dim, rows):
         return 0
     # A process-local POSIX lock must never be released by another SQLite handle
     # in this process. The helper has no inherited connections and no network work.
-    return _sqlite_io("write", directory_fd, db_path, [stamps, kind, model, dim, rows])
-
-
-def _sqlite_io(operation, directory_fd, db_path, data, *args):
-    result = subprocess.run(
-        [sys.executable, "-I", "-S", str(Path(__file__).with_name("_sqlite_io.py")),
-         operation, str(directory_fd), str(db_path), *args],
-        input=json.dumps(data), text=True, capture_output=True, pass_fds=(directory_fd,),
-    )
-    if result.returncode:
-        raise sqlite3.OperationalError("SQLite index helper failed")
-    return int(result.stdout)
+    return _sqlite_io("write", directory_fd, db_path, [stamps, SCHEMA_VERSION, kind, model, dim, rows],
+                      db_path.as_uri() + "?mode=rw")
 
 
 def _check_readonly_rebuild_source(expected: os.stat_result, entries) -> None:

@@ -1,14 +1,16 @@
-"""Short-lived Unix SQLite I/O isolated from the server process's POSIX locks."""
+"""Unix SQLite I/O isolated from the server process's POSIX locks."""
 
 import contextlib
 import errno
 import fcntl
 import json
 import os
+import socket
 import sqlite3
 import shutil
 import stat
 import sys
+import time
 from pathlib import Path
 
 
@@ -17,8 +19,8 @@ def index_stamps(entries):
             if st is not None else None for suffix, st in entries.items()}
 
 
-def commit(directory_fd, db_path, batch):
-    expected, kind, model, dim, rows = batch
+def commit(directory_fd, db_path, batch, uri):
+    expected, schema_version, kind, model, dim, rows = batch
     try:
         fd = os.open(db_path.name, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory_fd)
     except FileNotFoundError:
@@ -29,23 +31,29 @@ def commit(directory_fd, db_path, batch):
             return 0
         # This process owns no other SQLite handles. A whole-file POSIX lock
         # covers SQLite's lock bytes, including those beyond the end of the file.
-        uri = db_path.as_uri() + "?mode=rw"
         try:
-            try:
-                fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                uri += "&vfs=unix-excl"
-            except BlockingIOError:
-                # With a pinned WAL reader, reserve the existing shared-memory
-                # locks against writers before SQLite takes its own transaction.
-                fcntl.lockf(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                if os.pread(fd, 2, 18) != bytes((2, 2)) or expected["-shm"] is None:
-                    return 0
-                shm = os.open(db_path.name + "-shm", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                              dir_fd=directory_fd)
-                stack.enter_context(os.fdopen(shm, "rb", buffering=0))
-                if index_stamps({"-shm": os.fstat(shm)})["-shm"] != expected["-shm"]:
-                    return 0
-                fcntl.lockf(shm, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            deadline = time.monotonic() + 1.25
+            while True:
+                try:
+                    fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if expected["-shm"] is not None and os.pread(fd, 2, 18) == bytes((2, 2)):
+                        # A pinned WAL reader can coexist with a writer.
+                        fcntl.lockf(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                        shm = os.open(db_path.name + "-shm", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                      dir_fd=directory_fd)
+                        stack.enter_context(os.fdopen(shm, "rb", buffering=0))
+                        if index_stamps({"-shm": os.fstat(shm)})["-shm"] != expected["-shm"]:
+                            return 0
+                        fcntl.lockf(shm, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return 0
+                    time.sleep(min(remaining, 0.025))
+                else:
+                    uri += "&vfs=unix-excl"
+                    break
         except OSError as exc:
             if exc.errno in (errno.EACCES, errno.EAGAIN, errno.ENOENT):
                 return 0
@@ -62,6 +70,9 @@ def commit(directory_fd, db_path, batch):
             return 0
         with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
+            version = conn.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
+            if version != (schema_version,):
+                return 0
             if kind == "documents":
                 return conn.executemany(
                     "INSERT OR IGNORE INTO embedding_cache (content_hash, model, dim, vec) VALUES (?, ?, ?, ?)",
@@ -99,10 +110,35 @@ def copy_snapshot(directory_fd, db_path, private, suffixes, expected):
     return True
 
 
-if __name__ == "__main__":
-    operation, directory_fd, db_path = sys.argv[1:4]
+def dispatch(directory_fd, payload):
+    operation, path, data, destination = json.loads(payload)
+    if operation == "write":
+        return commit(directory_fd, Path(path), data, destination)
     if operation == "copy":
-        suffixes, expected = json.load(sys.stdin)
-        print(int(copy_snapshot(int(directory_fd), Path(db_path), Path(sys.argv[4]), suffixes, expected)))
-    elif operation == "write":
-        print(commit(int(directory_fd), Path(db_path), json.load(sys.stdin)))
+        return int(copy_snapshot(directory_fd, Path(path), Path(destination), *data))
+    raise ValueError(f"Unknown SQLite operation {operation!r}")
+
+
+def serve(channel):
+    # The caller waits for the reply before sending another descriptor.
+    with channel.makefile("rb") as requests:
+        while True:
+            marker, descriptors, _, _ = socket.recv_fds(channel, 1, 1)
+            if not marker:
+                return
+            directory_fd, = descriptors
+            try:
+                result = dispatch(directory_fd, requests.readline())
+            except (OSError, sqlite3.Error):
+                result = -1
+            finally:
+                os.close(directory_fd)
+            channel.sendall(f"{result}\n".encode("ascii"))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 2:
+        print(dispatch(int(sys.argv[1]), sys.stdin.buffer.read()))
+    else:
+        with socket.socket(fileno=0) as channel:
+            serve(channel)

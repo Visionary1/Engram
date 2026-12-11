@@ -150,6 +150,38 @@ class CacheTests(unittest.TestCase):
                     idx.find_related_memories("green prism")
                     self.assertEqual(fingerprint(), expected)
 
+    def test_delete_reader_releases_before_embedding_cache_deadline(self):
+        hold = """import sqlite3,sys,time
+with sqlite3.connect(sys.argv[1]) as db:
+    assert db.execute('PRAGMA journal_mode').fetchone() == ('delete',)
+    db.execute('BEGIN')
+    db.execute('SELECT count(*) FROM memories').fetchone()
+    print('reading', flush=True)
+    time.sleep(0.75)
+"""
+        for operation in ("document", "query"):
+            with self.subTest(operation=operation), contextlib.ExitStack() as stack:
+                def embed(*args, **kwargs):
+                    reader = stack.enter_context(subprocess.Popen(
+                        [sys.executable, "-B", "-c", hold, str(self.idx.db_path)],
+                        stdout=subprocess.PIPE, text=True,
+                    ))
+                    self.assertEqual(reader.stdout.readline().strip(), "reading")
+                    return [self.vector] if operation == "document" else self.vector
+
+                if operation == "document":
+                    with patch.object(self.idx.embedder, "embed_batch", side_effect=embed):
+                        result = self.idx.sync(embed_missing=True)
+                    self.assertEqual(result["embedded_now"], 1)
+                    table = "embedding_cache"
+                else:
+                    with patch.object(self.idx.embedder, "embed", side_effect=embed):
+                        self.assertEqual(self.idx.recall("green prism").hits[0].id, "life/item")
+                    table = "query_embedding_cache"
+                with contextlib.closing(sqlite3.connect(self.idx.db_path)) as db:
+                    self.assertEqual(db.execute(f"SELECT vec FROM {table}").fetchall(),
+                                     [(self.vector.tobytes(),)])
+
     def test_current_wal_query_cache_can_write_beside_a_reader(self):
         db = self.idx.db_path
         with contextlib.closing(sqlite3.connect(db)) as reader:
