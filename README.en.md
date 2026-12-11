@@ -2,114 +2,122 @@
 
 [한국어](README.md)
 
-With Engram, one AI agent can look up a decision you made with another yesterday. They share a memory vault on your computer. Long-lived notes are Markdown files, and Git keeps their history.
+**A local-first, Git-backed, single-writer memory system shared by multiple AI agents without losing context or clobbering notes.**
 
-## Why do AI agents need a memory system?
+With Engram, a decision you make with one agent yesterday is immediately searchable by another today. Durable knowledge stays on your computer as plain Markdown files, with Git tracking every revision transparently.
 
-If you work with AI regularly, two problems show up fast.
+- **Local Git canonical vault**: Plain Markdown notes you can read, edit, diff, and roll back yourself.
+- **Multi-agent sharing without canonical clobbering**: Agents append isolated trace files, while one designated writer consolidates canonical notes.
+- **Zero third-party runtime dependencies**: After installation, runtime needs only the Python standard library, Git, and SQLite.
 
-- You agree on a rule, preference, or project decision yesterday, and a brand-new chat forgets it today.
-- Once you run more than one AI agent (a coding assistant, a research helper, a daily planner), their memories drift apart or they edit the same note files at the same time and clobber each other's work.
+## What is Engram?
 
-An **AI memory system** is a shared notebook that agents consult before starting work. In Engram, each agent leaves a short record. One designated writer checks the evidence and updates the canonical note, the document future sessions will consult.
+Working with AI agents regularly surfaces three recurring failures.
 
-## How Engram works at a glance
+- **Context lost across sessions**: Rules, preferences, or project decisions agreed yesterday vanish the moment you open a new chat.
+- **Conflicting memories across agents**: Once you run a coding assistant, research helper, and planner together, their memories drift apart or concurrent edits overwrite earlier notes.
+- **Platform lock-in**: Built-in platform memory differs by vendor in how you inspect, edit, or export records, making provenance and migration hard.
 
-```mermaid
-flowchart LR
-    agents["AI Agents"] --> mcp["MCP Server (ro / capture / rw)"]
-    mcp --> fresh["Fresh traces (traces/fresh/)"]
-    fresh --> idx["SQLite Index (.index/engram.db)"]
-    fresh --> writer["1 Dreaming Writer (Overnight)"]
-    writer --> vault["Canonical Markdown in Git (memories/, lenses/)"]
-    vault --> idx
-    idx --> mcp
-    idx -.-> embed["Optional Gemini embeddings"]
-```
+An **AI memory system** is a shared notebook that agents consult before starting work and update with durable decisions. **Engram** separates capture from curation cleanly. Multiple agents append fresh traces during work, and one designated writer checks the evidence before updating the **canonical notes** (the authoritative Markdown documents future sessions rely on).
 
-The lifecycle stays deliberately simple:
+## How does it work?
 
-1. **Capture a fact during work.** Each observation becomes a trace with its own JSON file in `traces/fresh/`.
-2. **Search before consolidation.** Engram adds a fresh trace to the local full-text index immediately. Run `reindex` later to generate its embedding. If the update is deferred, the command result reports the reason in `index_error`.
-3. **Update the canonical notes on a schedule.** One designated writer checks fresh traces and updates topic memories in `memories/` or reasoning frameworks in `lenses/`. The writer moves the reviewed traces to `traces/settled/` and commits them with the edits. Canonical notes that are no longer active belong in `dormant/`. This routine is called Dreaming. The templates below help you set up the writer and schedule.
+Engram runs a **three-stage split read/write lifecycle (CQRS)**.
 
-## Six ways agents share memory
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-en-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-en-light.svg">
+  <img alt="Engram architecture: local-first AI memory with split read/write paths" src="docs/assets/architecture-en-light.svg" width="100%">
+</picture>
 
-### 1. Agents can record facts without editing the same note
+### Capture and consolidation lifecycle
 
-Two agents can record different decisions from the same meeting. Each writes a separate file. The writer checks both records before editing the canonical note.
+1. **Append-only capture during work (`traces/fresh/`)**: When an agent records a new fact, Engram writes one JSON file per observation into `traces/fresh/` without touching canonical notes. Concurrent captures do not overwrite one another.
+2. **Immediate local search before consolidation (`.index/engram.db`)**: Fresh traces enter the local full-text search index immediately so they are searchable before overnight curation. Semantic embeddings for new traces are generated later when you run `reindex`. If index updates are deferred, the capture response reports the reason in `index_error`.
+3. **Overnight single-writer consolidation (Dreaming)**: On a schedule, one designated writer verifies evidence from fresh traces and updates topic memories (`memories/`) and reasoning frameworks called **lenses** (`lenses/`). Reviewed traces move to `traces/settled/` and commit to Git alongside the edits. Retired canonical notes move to `dormant/`. This pairs append-only ingestion with scheduled compaction (LSM-Tree Compaction). You configure the writer and schedule with the templates below.
 
-### 2. People can read the source and inspect its history
+### Progressive one-turn recall (`mem_context`)
 
-Open a canonical note in a text editor. Compare or restore committed revisions with Git. SQLite holds the search index in `.index/engram.db`. Engram compares file metadata and rereads changed files. In read-only mode, it queries a usable disk index directly and merges outstanding changes in memory. The canonical documents and fresh traces are the inputs for rebuilding the index.
+Dumping every note into a prompt drowns relevant facts in noise. Engram's `mem_context` MCP tool loads just what the agent needs in a single turn within a **default 9,000-byte response budget** (Progressive Disclosure).
 
-### 3. Give each agent the tools it needs
+| Call pattern | Key arguments | What it returns |
+| :--- | :--- | :--- |
+| **Orient** | No arguments (`include_atlas`, `domain`, `include_fresh` optional) | Current focus from `COMPASS.md`, lenses, up to 10 procedures (`workflow`), per-domain document counts (with up to 4 recent IDs per domain), and summaries of recent fresh traces |
+| **Search** | `query` (`orient: true`, `kind` optional) | Full bodies for up to the top 3 hits plus short snippets for the rest; long bodies center around matching passages when available |
+| **Direct read** | Up to 10 `ids` (`include_history: true` optional) | Canonical notes or settled trace originals; shortened bodies set `body_truncated` |
 
-MCP is a protocol through which an agent asks a local program to perform a task. Start the Engram MCP server in one of three modes:
-
-- `ro`: read and search.
-- `capture`: read, search and add ordinary traces.
-- `rw`: also add decisions (`decision`) and high-stakes records (`stakes: high`).
-
-These settings govern the MCP tools. Configure separate filesystem access in the host so only the designated writer can edit canonical notes.
-
-### 4. Find records due for review
-
-Active decisions and open threads require a review date (`review_by`). Run `lint` to check for:
-
-- Overdue or missing required dates, broken internal links and malformed notes.
-- Active notes without a review date whose last update was more than 90 days ago, or more than 180 days for lenses.
-- Overlong summaries, a `COMPASS.md` longer than 60 lines, and potential duplicates among documents with comparable embeddings.
-
-An active memory or lens over 12,000 UTF-8 bytes triggers a `MEMORY_TOO_LARGE` warning. The count excludes its `## History` section. Keep an overview in the original note and link to separate notes for detailed steps. This warning alone does not wake the Dreaming writer.
-
-A `stakes: high` trace retains its importance marker. The designated writer can flag a decision for human review during consolidation.
-
-### 5. Read the overview before opening individual notes
-
-An agent can get the overview and relevant records in one `mem_context` call. The response defaults to a 9,000-byte limit.
-
-1. Call it without arguments for the current overview from `COMPASS.md`, lenses, up to ten procedures (`workflow`), document counts by domain, and summaries of recent fresh traces. Each domain also lists up to four recent document IDs. With no usable index, the list follows atlas order. When requesting the overview, add `include_atlas: true` for the full directory or a `domain` for just its section. Set `include_fresh: false` to omit recent trace summaries.
-2. Pass a `query` to search. Up to three top hits include their bodies. Other hits carry short snippets. If a long body must be shortened, Engram shows the passage around a matching term when available. Add `orient: true` to get the overview in the same response.
-3. When you know the record IDs, pass up to ten in `ids` to read them together. A shortened body is marked `body_truncated`.
-
-From the CLI, use `orient --include-atlas` to read the overview and directory together. Use `recall` to search, `read` for a known ID and `capture` to record a trace.
-
-Search uses words and three-character sequences (trigrams), accounts for differences in spacing, and can match Korean and English names when a document lists them as aliases. Optional embeddings add a ranking by meaning. Reciprocal rank fusion (RRF) combines the ranks from the result lists. Use `--hops 1` with `recall` to follow a document link one step.
-
-For a new material decision or correction, a canonical note can list its supporting trace IDs in frontmatter, for example `source_trace_ids: [trc_example]`. Replace the example with a real ID. Reading the note by ID returns these references. If the response budget limits the list, the reply includes its prefix and reports the remaining count in `source_trace_ids_omitted`. To read a settled source, pass its ID and `include_history: true` to `mem_context`. When merging conclusions, carry forward only sources that still support the combined claim. Keep the evidence for a retracted claim in its History. Count repeated reports of one source as one piece of evidence.
-
-When a note covers a single dated event, set `occurred_on` to a calendar day or month, for example `2031-03-12` or `2031-03`. Omit it for uncertain dates and notes covering multiple events. A query such as “last month gate procedure” gives matching event dates a small boost among relevant results. Keep `updated` for the edit date and `review_by` for the review deadline.
-
-Use the `workflow` kind for a repeatable procedure, such as a release checklist. To find procedures later, pass `kind: "workflow"` to `mem_context` with a query. In the example below, `source_chat` identifies the conversation where the team agreed on the steps. Give the conversation identifier on one line, up to 200 characters. Use `source_ref` on a canonical note for a file or document citation.
-
-```sh
-engram --vault "$VAULT" --no-embed capture "Run tests and record the results before release." --kind workflow --source-chat release-meeting
-engram --vault "$VAULT" digest --title "Session notes"
-```
-
-The `digest` command prints a short Markdown overview for session-start instructions. It includes the current focus, lenses, procedures and recent documents by domain. The default limits are 20 lines and 1,200 bytes. Adjust them with `--max-lines` and `--max-bytes`.
-
-### 6. Search locally and verify backups by restoring them
-
-With `--no-embed`, search works without an external account or network connection. The backup tool restores the Git repositories and fresh traces to a temporary directory, then checks the indexes and documents before publishing the new backup.
+- When no usable index exists, orientation falls back to atlas order. Pass `include_atlas: true` for the full directory (`ATLAS.md`), pass `domain` for one domain's section, or set `include_fresh: false` to omit fresh trace summaries.
+- Add `orient: true` alongside `query` to get both the current overview and search hits in one call.
+- Search combines word matching, three-character sequences (trigrams), spacing-insensitive lookup, and bilingual aliases listed in frontmatter. When embeddings are enabled, reciprocal rank fusion (RRF) merges lexical and semantic rankings. Pass `--hops 1` to CLI `recall` to traverse document links one hop.
 
 ## How Engram compares
 
-| Memory approach | Where you look for a record | How you manage changes and aging information |
-| :--- | :--- | :--- |
-| Platform memory | The service's memory view or conversation | Inspection, editing and export depend on the service. |
-| Vector retrieval | Document passages ranked by similarity to a query | Source retention, versioning and review dates depend on the implementation. |
-| Agents edit Markdown directly | Notes in a shared folder | Git can keep revisions. Editors need their own rules for concurrent changes. |
-| Engram | Search covers fresh traces and canonical Git notes | Agents append traces, one writer merges them, and `lint` checks review dates. |
+| Approach | Storage and search | Multi-agent concurrency | History and freshness checks |
+| :--- | :--- | :--- | :--- |
+| Platform memory | Stored inside a vendor service and viewed in that app | Hard to share memory across tools on different platforms | Inspection, editing, and export vary by service |
+| Vector retrieval (RAG) | Ranks document chunks by embedding similarity | Concurrent writes and canonical merging depend on the implementation | Source retention, versioning, and review deadlines are left to custom code |
+| Direct agent Markdown edits | Agents read and edit shared Markdown files directly | Requires custom conflict rules when two agents edit the same file | Git tracks revisions, but deadline and broken-link checks are separate |
+| **Engram** | **Searches local Git canonical notes and fresh traces together** (words, trigrams, aliases, links, optional embeddings) | **Agents append separate traces and one designated writer merges canonical notes** | **Git audits and restores history, while `lint` checks review dates, stale notes, and broken links** |
 
-## Where Engram fits
+### Seven core design principles
 
-Engram suits one workstation where several agents share notes and a person wants to inspect what they remember. Real-time collaborative editing across devices requires a separate synchronization tool.
+#### 1. Single-writer principle prevents concurrent canonical clobbering
+When multiple agents edit the same note simultaneously, edits collide or silently vanish. In Engram, two agents recording different decisions from the same meeting each create separate files under `traces/fresh/`. One designated writer inspects both records before editing the canonical note once.
 
-## Five-minute quickstart
+#### 2. Plain Git Markdown source paired with a rebuildable SQLite index (Derived Materialized Index)
+Canonical notes are ordinary Markdown files you can open in any editor and inspect or restore with Git. Fast search lives in a derived SQLite index (`.index/engram.db`) built from canonical notes and fresh traces. Engram compares file metadata to re-read only changed files; in read-only mode it queries a usable disk index directly and merges pending changes in memory. If the index is ever corrupted or deleted, it rebuilds cleanly from canonical notes and traces using only the Python standard library.
 
-Use macOS or Linux with **Python 3.11 or later**, **Git**, and **SQLite built with FTS5 and the trigram tokenizer**. Pip may download build tools during installation. The installed engine needs only the Python standard library at runtime. From the repository root:
+#### 3. Three-tier least-privilege MCP modes (Capability-Based Access Control)
+MCP (Model Context Protocol) lets an agent call local tools without raw filesystem access. Start the Engram MCP server in the mode that fits each agent's role:
+
+- `ro`: Read and search (`mem_context`)
+- `capture`: Read, search, and append ordinary traces (`mem_context`, `mem_capture`)
+- `rw`: Also record decisions (`decision`) and high-stakes observations (`stakes: high`) (`mem_context`, `mem_capture`)
+
+These limits govern MCP tools. Manage filesystem permissions separately in your host environment so only the designated writer can edit canonical Markdown files.
+
+#### 4. Automated decay and integrity checks with `lint`
+Unchecked memory goes stale fast. Active decisions and open threads carry a review deadline (`review_by`), and `lint` checks vault health (exiting with code `1` on errors):
+
+- **Deadlines and structure**: Overdue or missing required `review_by` dates, broken internal links, and malformed frontmatter
+- **Staleness checks**: Active notes without a review date not updated for more than 90 days (180 days for lenses)
+- **Size and duplicates**: Overlong summaries, `COMPASS.md` exceeding 60 lines, and potential duplicates among documents with comparable embeddings
+- **Body cap warning**: Active memories or lenses exceeding 12,000 UTF-8 bytes emit `MEMORY_TOO_LARGE` (excluding `## History`). Keep an overview in the main note and link detailed steps in separate notes. This warning alone does not trigger Dreaming.
+
+Marking a record `stakes: high` preserves its importance so the designated writer can flag decisions for human review.
+
+#### 5. Evidence provenance, dated event recall, procedures, and `digest`
+- **Provenance (`source_trace_ids`, `include_history: true`)**: New material decisions or corrections can record supporting trace IDs in frontmatter, such as `source_trace_ids: [trc_example]` (replace with real IDs). Reading a note by ID returns these references; if trimmed by budget, `source_trace_ids_omitted` reports how many were left out. Pass a settled trace ID with `include_history: true` to read the original capture. When merging conclusions, carry forward only still-valid evidence, keep retracted evidence in `History`, and count repeated reports of the same source once.
+- **Event-dated recall (`occurred_on`)**: For a note tied to a single calendar day or month, set `occurred_on: 2031-03-12` or `occurred_on: 2031-03` (omit when uncertain or covering multiple events). Queries like "last month gate procedure" give matching event dates a boost among relevant candidates. Keep `updated` for edits and `review_by` for review deadlines.
+- **Procedures (`workflow`) and `digest`**: Store repeatable checklists with `kind: "workflow"` and look them up later with `kind: "workflow"` in `mem_context`. Use `source_chat` (a single-line conversation ID up to 200 characters) on traces and `source_ref` on canonical notes for file citations. Run `digest` to emit a compact Markdown summary (default 20 lines, 1,200 bytes; configurable via `--max-lines` and `--max-bytes`) suitable for session-start instructions.
+
+#### 6. Offline Korean one-turn recall benchmark
+After adding `occurred_on`, we evaluated Korean one-turn recall offline with embeddings off (`--no-embed`, default 9,000-byte budget). Full methodology and raw metrics live in [Korean one-turn recall results](benchmarks/korean-recall-results.md) (Korean).
+
+| Stage | Split | Top-3 answer recall | Temporal top-3 recall | Temporal evidence and date | Median latency |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| Baseline (before `occurred_on`) | dev | 7/11 | 2/6 | 0/6 | 1.243ms |
+| Baseline (before `occurred_on`) | holdout | 8/11 | 3/6 | 0/6 | 1.314ms |
+| After `occurred_on` (P2) | dev | **11/11** | **6/6** | **6/6** | **1.280ms** |
+| After `occurred_on` (P2) | holdout | **11/11** | **6/6** | **6/6** | **1.270ms** |
+
+Adding `occurred_on` raised temporal top-3 recall from `2/6` and `3/6` to `6/6` on both splits, lifted overall top-3 recall to `11/11`, and held median latency around `1.28ms` (p95 `2.089-2.177ms`). These numbers come from small synthetic vaults with 14 questions per split (11 answerable, 6 temporal) measured offline; they should not be generalized directly to large production vaults or networked embedding latency.
+
+#### 7. Local-first operation and restore-verified backups
+Your vault stays on your own computer. With `--no-embed`, search requires no external account or network access. The bundled backup example restores Git repositories and fresh traces into a temporary directory and checks both indexes and documents before promoting a backup to latest.
+
+### Where Engram fits (and where it does not)
+
+- **Best fit**: One workstation where multiple AI agents share memory and you want to inspect, audit, and version-control what they remember.
+- **Limitation**: Real-time collaborative editing across multiple devices requires a separate synchronization layer.
+
+## How to use Engram
+
+### 1. Five-minute quickstart
+
+You need macOS or Linux with **Python 3.11 or later**, **Git**, and **SQLite built with FTS5 and the trigram tokenizer**. Pip may fetch build tools during installation, while the installed engine runs on the Python standard library alone.
+
+From the repository root:
 
 ```sh
 python3 -m venv .venv
@@ -123,46 +131,39 @@ engram --vault "$VAULT" --no-embed build-atlas
 engram --vault "$VAULT" --no-embed lint
 ```
 
-A successful `capture` returns a `trace_id`. Look for the same ID and `source_type: trace` in the `recall` output. `build-atlas` generates the canonical directory (`ATLAS.md`), and `lint` checks vault integrity (returning exit code `1` on errors). Fresh traces are searchable immediately, even before Dreaming consolidates them.
+- Check that the `trace_id` returned by `capture` shows up in `recall` with `source_type: trace`. Fresh traces are searchable immediately, before overnight Dreaming runs.
+- `build-atlas` refreshes the canonical directory (`ATLAS.md`), and `lint` validates structure and links (returning exit code `1` on errors).
 
-Run the following command to rebuild the SQLite index (`.index/engram.db`) from your notes and fresh traces. It reuses valid cached embeddings. For an existing vault, migrate the files to the v6 layout before running `reindex` with write access. Upgrading a version 5 index to version 6 preserves both the document and query embedding caches.
+To save a repeatable procedure and render a short session-start digest:
+
+```sh
+engram --vault "$VAULT" --no-embed capture "Run tests and record the results before release." --kind workflow --source-chat release-meeting
+engram --vault "$VAULT" digest --title "Session notes"
+```
+
+To rebuild the SQLite index (`.index/engram.db`) from scratch while reusing valid cached embeddings:
 
 ```sh
 engram --vault "$VAULT" --no-embed reindex --rebuild
 ```
 
-## Search by meaning with optional embeddings
+The current SQLite index schema is **version 7**. On vaults with an older schema, read-only queries run non-destructively without modifying disk index files or journals. Upgrading to schema v7 with a write-capable `reindex` preserves both document and query embedding caches.
 
-Semantic vector search helps match conceptually related notes even when exact wording differs. The default configuration attempts Gemini embeddings. With a key, search can send a query to Gemini, and `reindex` can send documents and fresh traces that need embeddings. Repeated queries reuse cached vectors when available. Read-only servers can also read the existing cache. To stop Engram from sending embedding requests to Gemini, set `--no-embed` on capture, reindex and search commands and in each MCP server launch. The requesting AI app still receives tool results. Its settings determine what it shares with its model.
+#### CLI commands (11) and MCP tools (2) at a glance
 
-### 1. Start immediately without embeddings
-Place the global `--no-embed` option before the subcommand in CLI and MCP arguments to search locally without an API key. Word search, trigram matching, spacing-agnostic lookup, bilingual alias expansion, and wikilink graph traversal (`--hops`) all work without any external service.
+| Interface | Names | Purpose |
+| :--- | :--- | :--- |
+| CLI | `init`, `orient`, `digest` | Initialize a vault, read overview and directory (`orient --include-atlas`), print bounded session summary |
+| CLI | `recall`, `read`, `capture` | Search vault (`--hops 1` follows links), read by ID, append a fresh trace to `traces/fresh/` |
+| CLI | `build-atlas`, `reindex`, `lint` | Regenerate `ATLAS.md`, sync or rebuild SQLite index, validate deadlines and structure |
+| CLI | `check-embed`, `mcp` | Verify embedding API connectivity and models, run stdio JSON-RPC MCP server |
+| MCP | `mem_context`, `mem_capture` | One-turn orient/search/read (all modes), append fresh traces (`capture` and `rw` modes only) |
 
-### 2. Built-in adapter targets the Gemini API
-The current built-in adapter (`engram/embeddings.py`, `GeminiEmbedder`) connects to the Google Gemini API. Supply `GEMINI_API_KEY` through your secret manager or pass a key file with the global `--api-key-file` option, and verify against a sample vault first:
+### 2. Connect an MCP client
 
-```sh
-engram --vault "$VAULT" check-embed
-engram --vault "$VAULT" reindex
-engram --vault "$VAULT" recall "API review schedule"
-```
+Connecting over MCP lets agents invoke `mem_context` and `mem_capture` directly. Replace both absolute paths below with your virtual environment `engram` executable and vault directory, and set `--mode` to `ro`, `capture`, or `rw`. Keep canonical Markdown writes restricted to your designated Dreaming writer.
 
-You can override the model and dimensions with the global `--embed-model` and `--embed-dim` flags. Note that enabling embeddings can send vault content and search queries to Gemini. Mark individual sensitive notes with `no_embed: true` in frontmatter to opt them out, or use `--no-embed` to exclude individual traces and queries from Gemini embedding requests as well.
-
-### 3. Switching to OpenAI, local Ollama, or another provider
-Gemini is the adapter included with Engram. Using OpenAI or Ollama requires a source change. An adapter turns text into a numeric vector that search can compare.
-
-1. Use `GeminiEmbedder` in `engram/embeddings.py` as the reference for an adapter that accepts `EmbedConfig`. Implement `embed(text)` for a query and `embed_batch(texts, *, batch_size=20)` for records. Return one vector per input in input order. Check the dimension and reject non-finite or zero-norm vectors. Normalize with `normalize_vector` and return `array.array("f")` values. Raise `EmbeddingError` on request failure.
-2. Connect the new class where `EngramIndex` constructs its adapter in `engram/index.py`. The `check-embed` diagnostic separately constructs an adapter in `engram/cli.py` and calls `api_key()`, `list_embedding_models()` and `embed(text)`. To support that command too, wire it to the new provider's authentication and model lookup.
-3. The document vector cache key is `(content_hash, model, dim)`. It has no separate provider field. Use a distinct model identifier for each provider and model revision, map it to the actual model name in your adapter, and run `reindex` with matching `--embed-model` and `--embed-dim` options. Reusing an identifier and dimension can select vectors from the previous provider.
-
-## Connect an MCP client
-
-MCP (Model Context Protocol) lets an AI agent invoke tools in a local process without giving it raw access to your files. Replace both absolute paths below with your virtual environment executable and vault path.
-
-Every mode offers `mem_context` for reading memory. Only `capture` and `rw` offer `mem_capture` to record a new observation. Pick `--mode` according to each agent's role (`ro`, `capture`, or `rw`). Canonical Markdown edits remain with the separate Dreaming writer that has filesystem access.
-
-**OpenBot** accepts these fields for a local MCP server:
+**OpenBot** local MCP server configuration:
 
 ```json
 {
@@ -173,7 +174,7 @@ Every mode offers `mem_context` for reading memory. Only `capture` and `rw` offe
 }
 ```
 
-**Codex** reads this table in its user configuration file, `config.toml`. [Codex MCP configuration](https://developers.openai.com/codex/mcp/)
+**Codex** user configuration in `config.toml` ([Codex MCP configuration](https://developers.openai.com/codex/mcp/)):
 
 ```toml
 [mcp_servers.engram]
@@ -181,7 +182,7 @@ command = "/absolute/path/to/.venv/bin/engram"
 args = ["--vault", "/absolute/path/to/vault", "--mode", "capture", "--no-embed", "mcp"]
 ```
 
-**Claude Desktop** uses `claude_desktop_config.json`, and **Cursor** uses the project file `.cursor/mcp.json`. Both accept the following JSON. Call `mem_context` without arguments after connecting to verify the vault. [Claude Desktop setup](https://py.sdk.modelcontextprotocol.io/get-started/real-host/) / [Cursor setup](https://cursor.com/guides/coding-agent-mcp)
+**Claude Desktop** (`claude_desktop_config.json`) and **Cursor** (`.cursor/mcp.json`) configuration ([Claude Desktop setup](https://py.sdk.modelcontextprotocol.io/get-started/real-host/) / [Cursor setup](https://cursor.com/guides/coding-agent-mcp)). After connecting, call `mem_context` without arguments to verify the vault loads cleanly.
 
 ```json
 {
@@ -194,17 +195,42 @@ args = ["--vault", "/absolute/path/to/vault", "--mode", "capture", "--no-embed",
 }
 ```
 
-## Daily operations: rules, consolidation, and backups
+### 3. Optional embeddings (semantic search)
 
-Three ready-to-use templates are included to run Engram smoothly in daily practice:
+Enable semantic embeddings when you want to find conceptually related records even when exact wording differs.
 
-- **Agent memory rules**: Add the [memory rules](templates/agent-memory-rules.md) to your agents' instructions so they check recent records with `mem_context` at session start and use `mem_capture` for lasting facts.
-- **Daily consolidation (Dreaming)**: Give one designated writer the [daily Dreaming prompt](templates/dreaming-routine-prompt.md) and schedule it in your preferred runner.
-- **Restore-verified backups**: The [backup example](templates/backup-example.sh) targets three Git repositories under `ENGRAM_MEMORY_ROOT`: `personal`, `work`, and a trusted engine checkout named `.engram`. Make an initial commit in each and commit all changes except fresh traces, then set a separate `ENGRAM_BACKUP_ROOT` and run the script. It restores into a temporary directory and checks both vaults before publishing the backup.
+By default, Engram attempts Gemini embeddings when a key is present: search can send queries, and `reindex` can send documents and fresh traces that need vectors. Cached query vectors are reused without repeat API calls, and read-only servers read the existing cache. To disable all Gemini requests from Engram, pass `--no-embed` to capture, reindex, search, and every MCP server launch. Tool results still go to your calling AI app, whose own settings govern what reaches its model.
 
-## Tests and license
+#### Start locally without embeddings
+Place the global `--no-embed` flag before the subcommand in CLI and MCP arguments. Word search, trigrams, spacing-insensitive matching, bilingual aliases, and link hops (`--hops`) all work offline with no API key.
 
-Run the test suite from the repository root as a regular user:
+#### Enable the built-in Gemini adapter
+The built-in adapter (`engram/embeddings.py`, `GeminiEmbedder`) targets the Google Gemini API. Supply `GEMINI_API_KEY` via your secret manager or pass a key file with `--api-key-file`, and verify on a sample vault first:
+
+```sh
+engram --vault "$VAULT" check-embed
+engram --vault "$VAULT" reindex
+engram --vault "$VAULT" recall "API review schedule"
+```
+
+Override the model or dimensions with `--embed-model` and `--embed-dim`. Opt individual sensitive notes out by adding `no_embed: true` to frontmatter, or keep `--no-embed` to prevent sending traces and queries to Gemini.
+
+#### Connect OpenAI, Ollama, or another provider
+Using another embedding provider requires replacing the Python adapter that converts text into normalized vectors.
+
+1. Following `GeminiEmbedder` in `engram/embeddings.py`, write an adapter taking `EmbedConfig` with `embed(text)` for single queries and `embed_batch(texts, *, batch_size=20)` for records. Return one vector per input in order, validate dimension and non-zero finite values, normalize with `normalize_vector`, return `array.array("f")`, and raise `EmbeddingError` on failure.
+2. Wire your adapter into `EngramIndex` in `engram/index.py`. Because `check-embed` constructs its adapter separately in `engram/cli.py` and calls `api_key()`, `list_embedding_models()`, and `embed(text)`, wire it there too if you want diagnostics to match.
+3. Document vectors are cached under `(content_hash, model, dim)` without a separate provider field. Use a distinct model identifier per provider and revision, map it inside your adapter, and run `reindex` with matching `--embed-model` and `--embed-dim` flags so old vectors are not reused.
+
+### 4. Daily operations, tests, and license
+
+Three templates help bring Engram into daily multi-agent use:
+
+- **Agent memory rules**: Add [memory rules](templates/agent-memory-rules.md) to your agents' instructions so they orient with `mem_context` at session start and persist durable facts with `mem_capture`.
+- **Daily consolidation (Dreaming)**: Assign [the daily Dreaming prompt](templates/dreaming-routine-prompt.md) to one designated writer and schedule it in your agent runner.
+- **Restore-verified backups**: The [backup example](templates/backup-example.sh) targets three Git repositories under `ENGRAM_MEMORY_ROOT` (`personal`, `work`, and a trusted engine checkout `.engram`). Create an initial commit in each, commit all changes except fresh traces, set a separate `ENGRAM_BACKUP_ROOT`, and run the script. It verifies restored vaults in a temporary directory before publishing.
+
+Run the full test suite from the repository root as a regular user:
 
 ```sh
 python3 -m unittest discover -s tests
