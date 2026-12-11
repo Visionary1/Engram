@@ -524,7 +524,7 @@ os._exit(0)
         cfg = EmbedConfig(model="test", dim=2, enabled=True)
         idx = EngramIndex(self.vault, cfg)
         vector = array.array("f", [1.0, 0.0])
-        real_connect = sqlite3.connect
+        run = subprocess.run
         cache_write_locked = []
         network_unlocked = []
 
@@ -536,13 +536,10 @@ os._exit(0)
                     return False
                 return True
 
-        def connect(*args, **kwargs):
-            conn = real_connect(*args, **kwargs)
-            def trace(sql):
-                if sql.startswith("INSERT OR IGNORE INTO embedding_cache"):
-                    cache_write_locked.append(not lock_available())
-            conn.set_trace_callback(trace)
-            return conn
+        def observe_writer(command, **kwargs):
+            if "write" in command:
+                cache_write_locked.append(not lock_available())
+            return run(command, **kwargs)
 
         def embed(texts, **kwargs):
             available = lock_available()
@@ -551,12 +548,10 @@ os._exit(0)
                 self.idx.sync(force_rebuild=True)
             return [vector] * len(texts)
 
-        with patch("engram.index.sqlite3.connect", side_effect=connect), patch.object(idx.embedder, "embed_batch", side_effect=embed):
+        with patch("engram.index.subprocess.run", side_effect=observe_writer), patch.object(idx.embedder, "embed_batch", side_effect=embed):
             self.assertEqual(idx.sync(embed_missing=True)["embedded_now"], 1)
         self.assertEqual(network_unlocked, [True])
-        # SQLite traces the containing INSERT once more for each triggered statement.
-        self.assertTrue(cache_write_locked)
-        self.assertTrue(all(cache_write_locked))
+        self.assertEqual(cache_write_locked, [True])
 
     def test_embedding_result_cannot_write_while_migration_requires_recovery(self):
         idx = EngramIndex(self.vault, EmbedConfig(model="test", dim=2, enabled=True))

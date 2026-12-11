@@ -11,8 +11,9 @@ import math
 import os
 import re
 import sqlite3
-import shutil
 import tempfile
+import subprocess
+import sys
 import stat
 import unicodedata
 import uuid
@@ -22,6 +23,7 @@ from dataclasses import asdict, dataclass, replace
 from threading import Lock
 from pathlib import Path
 
+from ._sqlite_io import index_stamps
 from .embeddings import EmbeddingError, GeminiEmbedder, dot_product
 from .types import TraceRecord, DocRecord, EmbedConfig, RecallHit, RecallResult, ScanError, SyncResult
 from .vault import (
@@ -496,20 +498,36 @@ class _UncheckpointedIndex(sqlite3.OperationalError):
 
 
 @contextlib.contextmanager
-def _embedding_cache_writer(vault_path: Path, db_path: Path):
-    # Only sync may create an index or migrate its derived tables.
-    try:
-        with _read_locked_database(vault_path, db_path, live_wal=True) as snapshot:
-            current = _has_current_schema(snapshot)
-    except (FileNotFoundError, _UncheckpointedIndex):
-        current = False
-    if not current:
-        yield None
-        return
-    with (_database_target(vault_path, db_path),
-          contextlib.closing(sqlite3.connect(db_path.as_uri() + "?mode=rw", uri=True, timeout=15)) as conn, conn):
-        conn.execute("BEGIN")
-        yield conn if _has_current_schema(conn) else None
+def _current_cache_snapshot(vault_path: Path, db_path: Path):
+    with _database_target(vault_path, db_path) as (directory_fd, entries), contextlib.ExitStack() as stack:
+        try:
+            snapshot = stack.enter_context(_read_locked_database(vault_path, db_path, live_wal=True))
+        except (FileNotFoundError, _UncheckpointedIndex):
+            yield None
+            return
+        if not _has_current_schema(snapshot):
+            yield None
+            return
+        yield snapshot, directory_fd, index_stamps(entries)
+
+
+def _commit_cache_rows(db_path, directory_fd, stamps, kind, model, dim, rows):
+    if not rows:
+        return 0
+    # A process-local POSIX lock must never be released by another SQLite handle
+    # in this process. The helper has no inherited connections and no network work.
+    return _sqlite_io("write", directory_fd, db_path, [stamps, kind, model, dim, rows])
+
+
+def _sqlite_io(operation, directory_fd, db_path, data, *args):
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(Path(__file__).with_name("_sqlite_io.py")),
+         operation, str(directory_fd), str(db_path), *args],
+        input=json.dumps(data), text=True, capture_output=True, pass_fds=(directory_fd,),
+    )
+    if result.returncode:
+        raise sqlite3.OperationalError("SQLite index helper failed")
+    return int(result.stdout)
 
 
 def _check_readonly_rebuild_source(expected: os.stat_result, entries) -> None:
@@ -628,24 +646,24 @@ def _read_locked_database(vault_path: Path, db_path: Path, *, live_wal: bool = F
         if entries[""] is None:
             raise FileNotFoundError(db_path)
         uri = db_path.absolute().as_uri() + "?mode=ro&immutable=1"
-        if entries["-journal"] and entries["-journal"].st_size:
-            raise _UncheckpointedIndex("Index has an active rollback journal")
-        if entries["-wal"] and entries["-wal"].st_size:
-            if not live_wal:
-                raise _UncheckpointedIndex("Index has an active WAL; checkpointed snapshot unavailable")
-            # SQLite may update shared memory even on a read-only handle. Replay the WAL
-            # privately so a schema change committed only in the log is visible.
+        wal = entries["-wal"] and entries["-wal"].st_size
+        rollback = entries["-journal"] and entries["-journal"].st_size
+        if wal or rollback:
+            if not live_wal or (wal and rollback):
+                raise _UncheckpointedIndex("Checkpointed index unavailable")
+            if rollback:
+                with open_vault_file(vault_path, db_path.with_name(db_path.name + "-journal")) as journal:
+                    if journal.read(28) != bytes(28):
+                        raise _UncheckpointedIndex("Index has an active rollback journal")
+            # Replay WAL frames privately. A zeroed PERSIST journal needs only the main file.
             private = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "snapshot.db"
-            for suffix in ("", "-wal"):
-                with (open_vault_file(vault_path, db_path.with_name(db_path.name + suffix)) as source,
-                      private.with_name(private.name + suffix).open("wb") as target):
-                    if _file_stamp(os.fstat(source.fileno())) != _file_stamp(entries[suffix]):
-                        raise _UncheckpointedIndex("Index changed before WAL snapshot")
-                    shutil.copyfileobj(source, target)
-            for suffix in ("", "-wal"):
+            suffixes = ["", "-wal"] if wal else [""]
+            if not _sqlite_io("copy", directory_fd, db_path, [suffixes, index_stamps(entries)], str(private)):
+                raise _UncheckpointedIndex("Index changed before snapshot")
+            for suffix in ("", "-wal", "-journal"):
                 entry = _regular_entry(directory_fd, db_path.name + suffix)
-                if entry is None or _file_stamp(entry) != _file_stamp(entries[suffix]):
-                    raise _UncheckpointedIndex("Index changed during WAL snapshot")
+                if index_stamps({suffix: entry}) != index_stamps({suffix: entries[suffix]}):
+                    raise _UncheckpointedIndex("Index changed during snapshot")
             uri = private.as_uri() + "?mode=ro"
         with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
             conn.row_factory = sqlite3.Row
@@ -1317,10 +1335,11 @@ class EngramIndex:
             model = self.embed_config.model
             dim = self.embed_config.dim
             with (vault_generation_lock(self.vault_path), _vault_lock(self.vault_path, ".sync.lock"),
-                  _embedding_cache_writer(self.vault_path, self.db_path) as conn):
-                if conn is None:
+                  _current_cache_snapshot(self.vault_path, self.db_path) as cache):
+                if cache is None:
                     info.update(embedded_now=0, embed_error=embed_error)
                     return info
+                conn, directory_fd, stamps = cache
                 # A rebuild or an unpublished file edit can retire an owner during the network call.
                 files, errors = scan_index_files(self.vault_path)
                 changes = _index_changes(self.vault_path, _manifest(conn), files, errors)
@@ -1333,14 +1352,8 @@ class EngramIndex:
                 )
                 live = {digest for kind, item_id, digest in owners if (kind, item_id) not in changes.hidden}
                 live.update(r.content_hash for r in changes.records if isinstance(r, TraceRecord) or not r.no_embed)
-                for content_hash, vec in computed_vecs:
-                    if content_hash not in live:
-                        continue
-                    inserted = conn.execute(
-                        "INSERT OR IGNORE INTO embedding_cache (content_hash, model, dim, vec) VALUES (?, ?, ?, ?)",
-                        (content_hash, model, dim, vec.tobytes()),
-                    )
-                    embedded_now += inserted.rowcount
+                rows = [(digest, vec.tobytes().hex()) for digest, vec in computed_vecs if digest in live]
+                embedded_now = _commit_cache_rows(self.db_path, directory_fd, stamps, "documents", model, dim, rows)
 
         info.update(embedded_now=embedded_now, embed_error=embed_error)
         return info
@@ -1460,23 +1473,21 @@ class EngramIndex:
     def _persist_query_vector(self, key: tuple[bytes, str, int], vector: array.array) -> None:
         # A concurrent rebuild may replace the index during the network call.
         with (vault_generation_lock(self.vault_path), _vault_lock(self.vault_path, ".sync.lock"),
-              _embedding_cache_writer(self.vault_path, self.db_path) as conn):
-            if conn is None:
+              _current_cache_snapshot(self.vault_path, self.db_path) as cache):
+            if cache is None:
                 return
-            conn.execute(
-                """INSERT INTO query_embedding_cache (query_hash, model, dim, vec, last_used)
-                   VALUES (?, ?, ?, ?, (SELECT coalesce(max(last_used), 0) + 1 FROM query_embedding_cache))
-                   ON CONFLICT(query_hash, model, dim) DO UPDATE
-                   SET last_used=excluded.last_used, vec=excluded.vec
-                   WHERE last_used < excluded.last_used - 1 OR vec != excluded.vec""",
-                (*key, vector.tobytes()),
-            )
-            conn.execute(
-                """DELETE FROM query_embedding_cache WHERE rowid IN (
-                       SELECT rowid FROM query_embedding_cache ORDER BY last_used DESC, rowid DESC
-                       LIMIT -1 OFFSET 256
-                   )"""
-            )
+            conn, directory_fd, stamps = cache
+            digest, model, dim = key
+            blob = vector.tobytes()
+            # A repeated lookup already at the head of a bounded LRU needs no writer.
+            if conn.execute(
+                "SELECT 1 FROM query_embedding_cache WHERE query_hash=? AND model=? AND dim=? AND vec=? "
+                "AND last_used=(SELECT max(last_used) FROM query_embedding_cache) "
+                "AND NOT EXISTS (SELECT 1 FROM query_embedding_cache LIMIT 1 OFFSET 256)", (*key, blob),
+            ).fetchone():
+                return
+            _commit_cache_rows(self.db_path, directory_fd, stamps, "query", model, dim,
+                               [(digest.hex(), blob.hex())])
 
     def _query_vector(self, query: str, *, persist: bool) -> array.array:
         assert self.embedder is not None and self.embed_config.enabled
@@ -1553,8 +1564,18 @@ class EngramIndex:
     @contextlib.contextmanager
     def _readonly_snapshot(self, *, live_wal: bool = False):
         """Validated read-only base plus a private, memory-only delta if necessary."""
-        with (vault_generation_lock(self.vault_path),
-              _connect_ro(self.vault_path, self.db_path, live_wal=live_wal) as conn):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(vault_generation_lock(self.vault_path))
+            try:
+                conn = stack.enter_context(_connect_ro(self.vault_path, self.db_path, live_wal=live_wal))
+            except _UncheckpointedIndex:
+                if not live_wal:
+                    raise
+                conn, errors = stack.enter_context(self._in_memory_snapshot())
+                if errors:
+                    raise _IncompleteScan("Vault scan incomplete")
+                yield conn, False
+                return
             dirty = self._apply_readonly_changes(conn)
             yield conn, _OverlayRanks() if dirty else False
 

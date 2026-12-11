@@ -8,6 +8,8 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -147,6 +149,77 @@ class CacheTests(unittest.TestCase):
                     self.assertEqual(ro.recall("green prism").hits[0].id, "life/item")
                     idx.find_related_memories("green prism")
                     self.assertEqual(fingerprint(), expected)
+
+    def test_current_wal_query_cache_can_write_beside_a_reader(self):
+        db = self.idx.db_path
+        with contextlib.closing(sqlite3.connect(db)) as reader:
+            reader.execute("PRAGMA journal_mode=WAL")
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM memories").fetchall()
+            self.idx._persist_query_vector((b"wal", "test", 2), self.vector)
+            self.assertEqual(reader.execute("SELECT count(*) FROM query_embedding_cache").fetchone(), (0,))
+            reader.rollback()
+            self.assertEqual(reader.execute("SELECT query_hash,vec FROM query_embedding_cache").fetchall(),
+                             [(b"wal", self.vector.tobytes())])
+
+    def test_reading_live_wal_preserves_another_readers_sqlite_lock(self):
+        switch = """import sqlite3,sys
+with sqlite3.connect(sys.argv[1],timeout=0) as c:
+    c.execute('PRAGMA locking_mode=EXCLUSIVE')
+    try:
+        print(c.execute('PRAGMA journal_mode=DELETE').fetchone()[0])
+    except sqlite3.OperationalError as e:
+        print(e)
+"""
+        db = self.idx.db_path
+        with contextlib.closing(sqlite3.connect(db)) as pin:
+            pin.execute("PRAGMA journal_mode=WAL")
+            pin.execute("INSERT INTO schema_meta VALUES ('fixture','current')")
+            pin.commit()
+            pin.execute("BEGIN")
+            pin.execute("SELECT * FROM memories").fetchall()
+            def external_switch():
+                return subprocess.check_output([sys.executable, "-B", "-c", switch, str(db)], text=True).strip()
+            self.assertEqual(external_switch(), "database is locked")
+            self.assertTrue(self.idx.find_related_memories("green prism"))
+            self.assertEqual(external_switch(), "database is locked")
+
+    def test_schema_change_after_cache_probe_cannot_touch_replacement_journal(self):
+        downgrade = """import os,sqlite3,sys
+db=sqlite3.connect(sys.argv[1])
+db.execute('PRAGMA journal_mode=WAL')
+db.execute('PRAGMA wal_autocheckpoint=0')
+db.execute("UPDATE schema_meta SET value='6' WHERE key='schema_version'")
+db.commit()
+os._exit(0)
+"""
+        expected = {}
+        check = index._has_current_schema
+        def after_probe(conn):
+            current = check(conn)
+            if not expected:
+                subprocess.run([sys.executable, "-B", "-c", downgrade, str(self.idx.db_path)], check=True)
+                expected.update(self.disk_state())
+            return current
+
+        with patch.object(index, "_has_current_schema", side_effect=after_probe):
+            self.idx._persist_query_vector((b"key", "test", 2), self.vector)
+        self.assertTrue(expected)
+        self.assertEqual(self.disk_state(), expected)
+
+    def test_related_results_remain_available_with_a_rollback_journal(self):
+        with contextlib.closing(sqlite3.connect(self.idx.db_path)) as writer:
+            writer.execute("PRAGMA journal_mode=PERSIST")
+            writer.execute("INSERT INTO schema_meta VALUES ('fixture','one')")
+            writer.commit()
+            for pending in (False, True):
+                if pending:
+                    writer.execute("UPDATE schema_meta SET value='two' WHERE key='fixture'")
+                with self.subTest(pending=pending):
+                    self.assertGreater(Path(str(self.idx.db_path) + "-journal").stat().st_size, 0)
+                    before = self.disk_state()
+                    self.assertEqual([r["id"] for r in self.idx.find_related_memories("green prism")], ["life/item"])
+                    self.assertEqual(self.disk_state(), before)
 
     def test_query_model_dim_and_invalid_disk_entry(self):
         with patch.object(GeminiEmbedder, "embed", return_value=self.vector) as embed:
