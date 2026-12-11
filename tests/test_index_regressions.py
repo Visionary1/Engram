@@ -61,6 +61,37 @@ class IndexRegressionTests(unittest.TestCase):
                     expected.extend(f"life/far{i}" for i in range(3))
                 self.assertEqual(ids, expected)
 
+    def test_graph_seed_cutoff_and_diamond_on_all_read_paths(self):
+        # The sixth direct hit stays visible but cannot start a graph walk.
+        for i, neighbor in enumerate(("left", "right", "left", "right", "left", "excluded")):
+            self.memory.with_name(f"seed{i}.md").write_text(
+                f"---\ntitle: Beacon 2030년\nupdated: 2030-01-01\n---\n[[life/{neighbor}]]")
+        for name, body in (("left", "[[life/tip]]"), ("right", "[[life/tip]]"),
+                           ("tip", "quiet"), ("excluded", "quiet")):
+            self.memory.with_name(name + ".md").write_text(
+                f"---\ntitle: {name}\noccurred_on: 2030-01\n---\n{body}")
+        ro = EngramMCPServer(self.vault, mode="ro", embed_config=EmbedConfig(enabled=False))
+
+        def read_graph(hops):
+            rows = ro.call_tool("mem_context", {"query": "Beacon 2030년", "debug": True,
+                                                "hops": hops, "limit": 12})["hits"]
+            return [(r["id"], r["score"], r["signals"], r["via_graph"]) for r in rows]
+
+        cold = [read_graph(hops) for hops in (1, 2)]
+        for hops, rows in enumerate(cold, start=1):
+            ids = [r[0] for r in rows]
+            self.assertEqual(set(ids[:6]), {f"life/seed{i}" for i in range(6)})
+            self.assertEqual(ids[6:], ["life/left", "life/right"] + (["life/tip"] if hops == 2 else []))
+            for item_id, score, signals, via_graph in rows[6:]:
+                depth = 2 if item_id == "life/tip" else 1
+                bonus = 0.35 / depth / 45
+                self.assertEqual((score, signals, via_graph),
+                                 (round(bonus, 6), {f"graph_hop{depth}": round(bonus, 5)}, True))
+        self.idx.sync()
+        self.assertEqual([read_graph(hops) for hops in (1, 2)], cold)
+        self.memory.write_text(self.memory.read_text() + "\n")
+        self.assertEqual([read_graph(hops) for hops in (1, 2)], cold)
+
     def test_unreadable_memory_suppresses_only_inventory_based_lint(self):
         target = self.memory.with_name("lamp.md")
         target.write_text(self.memory.read_text())

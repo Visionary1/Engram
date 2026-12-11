@@ -70,6 +70,28 @@ class OriginTests(unittest.TestCase):
                 self.assertCountEqual([row["id"] for row in payload["hits"]], ids)
                 self.assertEqual(payload["orient"]["fresh_recent"][0]["id"], ids[0])
 
+    def test_capture_permission_validation_and_duplicate_receipt(self):
+        capture = EngramMCPServer(self.root, mode="capture", embed_config=EmbedConfig(enabled=False))
+        for fields, error in (({"kind": "decision"}, PermissionError), ({"review_by": "bad"}, ValueError),
+                              ({"source_chat": None}, ValueError)):
+            with self.subTest(fields=fields):
+                with self.assertRaises(error):
+                    write_trace(self.root, mode="capture", text="Observation", **fields)
+                with self.assertRaises(error):
+                    capture.call_tool("mem_capture", {"text": "Observation", **fields})
+        fresh = self.root / "traces/fresh"
+        self.assertEqual(list(fresh.iterdir()), [])
+        direct = write_trace(self.root, mode="capture", text="Direct observation", stakes="high")
+        self.assertEqual((direct.origin_tier, direct.stakes), ("radar", "normal"))
+        args = {"text": "Different observation", "stakes": "high"}
+        first = capture.call_tool("mem_capture", args)
+        duplicate = capture.call_tool("mem_capture", args)
+        self.assertEqual((first["deduped"], first["stakes"], first["indexed_immediately"]), (False, "normal", True))
+        self.assertEqual((duplicate["deduped"], duplicate["stakes"], duplicate["matched_id"],
+                          duplicate["trace_id"], duplicate["rel_path"], duplicate["indexed_immediately"]),
+                         (True, "normal", first["trace_id"], None, None, False))
+        self.assertCountEqual([p.stem for p in fresh.glob("*.json")], [direct.trace_id, first["trace_id"]])
+
     def test_missing_and_legacy_null_are_omitted(self):
         cap = self.rw.capture({"text": "Searchable legacy capture"})
         self.assertNotIn("source_chat", cap)
