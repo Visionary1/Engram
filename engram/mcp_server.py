@@ -10,7 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .context import CONTEXT_TOOL, DEFAULT_MAX_BYTES, build_context, compact_json, tool_reply
+from .context import CONTEXT_TOOL, DEFAULT_MAX_BYTES, build_context, compact_json, normalize_item_id, tool_reply
 from .index import EngramIndex, _connect_ro, _manifest
 from .types import MODE_CAPABILITIES, TraceRecord, DocRecord, EmbedConfig, Mode, RecallHit, ScanError
 from .vault import (
@@ -310,7 +310,7 @@ class EngramMCPServer:
     def read(self, args: dict[str, Any]) -> dict[str, Any]:
         validate_vault_path(self.vault_path, self.vault_path)
         with vault_generation_lock(self.vault_path):
-            target_id = str(args.get("id") or "").strip().removesuffix(".md")
+            target_id = normalize_item_id(str(args.get("id") or ""))
             include_history = _boolean_arg(args, "include_history")
             if not target_id:
                 raise ValueError("id must not be empty")
@@ -379,7 +379,8 @@ class EngramMCPServer:
             cap, cap_errors = first_match(("traces/fresh",))
             if cap is None and include_history and not cap_errors and is_valid_source_trace_id(target_id):
                 settled, cap_errors = scan_traces_with_errors(self.vault_path, settled=True)
-                cap = next((r for r in reversed(settled) if r.trace_id == target_id), None)
+                if not cap_errors:
+                    cap = next((r for r in reversed(settled) if r.trace_id == target_id), None)
             if isinstance(cap, TraceRecord):
                 return {"source_type": "trace", **_record_dict(cap),
                         "scan_errors": [asdict(e) for e in (*memory_errors, *cap_errors)]}

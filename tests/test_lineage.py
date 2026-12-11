@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import sqlite3
 import tempfile
 import unittest
@@ -97,6 +99,66 @@ class SourceTraceTests(unittest.TestCase):
         write_atlas(self.vault)
         self.assertEqual(self.codes(), {"BROKEN_SOURCE_TRACE"})
         self.assertIn("error", self.context(ids=["external"], include_history=True)["items"][0])
+
+    def cli_read(self, item, *, history=False):
+        command = [sys.executable, "-B", "-m", "engram", "--vault", str(self.vault),
+                   "--no-embed", "read", item]
+        if history:
+            command.append("--include-history")
+        return subprocess.run(command, text=True, capture_output=True)
+
+    def test_bare_trace_ids_are_exact_and_path_document_ids_keep_shorthand(self):
+        for item in ("report.md", "report", ".ledger"):
+            self.trace(f"fresh/import-{len(item)}.json", item, f"source for {item}")
+        self.write_note("source_trace_ids: [report, report.md, .ledger]\n")
+        write_atlas(self.vault)
+        self.assertEqual(self.codes(), set())
+        for history in (False, True):
+            if history:
+                for path in (self.vault / "traces/fresh").iterdir():
+                    path.rename(self.vault / "traces/settled" / path.name)
+            rows = self.context(ids=["report.md", "report", ".ledger", "demo/note.md"], include_history=history)["items"]
+            for row, item in zip(rows, ("report.md", "report", ".ledger")):
+                with self.subTest(item=item, history=history):
+                    self.assertEqual((row["id"], row["body"]), (item, f"source for {item}"))
+                    cli = self.cli_read(item, history=history)
+                    self.assertEqual(cli.returncode, 0, cli.stderr)
+                    self.assertEqual(json.loads(cli.stdout)["text"], row["body"])
+            self.assertEqual(rows[-1]["id"], "demo/note")
+            self.assertEqual(json.loads(self.cli_read("demo/note.md").stdout)["id"], "demo/note")
+
+    def test_invalid_yaml_cannot_authorize_a_truncated_trace_id(self):
+        self.trace("fresh/import.json", "sample", "A source")
+        for value in ("[sample] junk", "[sample]#junk", "[sample]\n   junk", "\n  - sample\n    rest",
+                      "\n  - sample\n    - unrelated", "\n  - sample\n    rest\n  - other"):
+            with self.subTest(value=value):
+                self.write_note(f"source_trace_ids: {value}\n")
+                write_atlas(self.vault)
+                self.assertEqual(self.codes(), {"BAD_FRONTMATTER"})
+                self.assertNotIn("source_trace_ids", self.context(ids=["demo/note"])["items"][0])
+        self.write_note("source_trace_ids: [sample]  # published source\n")
+        self.assertEqual(self.codes(), set())
+
+    def test_incomplete_settled_scan_withholds_both_partial_hits_and_missing_claims(self):
+        self.trace("settled/first.json", "shared", "Partial evidence")
+        self.trace("settled/zzz.json", "shared", "Second copy")
+        broken = self.vault / "traces/settled/zzz.json"
+        for failure in ("malformed", "symlink"):
+            if failure == "malformed":
+                broken.write_text('{"trace_id":"shared","text":')
+            else:
+                broken.unlink()
+                broken.symlink_to(self.vault / "traces/settled/first.json")
+            result = self.context(ids=["shared", "missing"], include_history=True)
+            self.assertTrue(result["scan_errors"])
+            for row in result["items"]:
+                with self.subTest(failure=failure, target=row["id"]):
+                    self.assertIn("scan incomplete", row["error"].lower())
+                    self.assertNotIn("body", row)
+                    cli = self.cli_read(row["id"], history=True)
+                    self.assertNotEqual(cli.returncode, 0)
+                    self.assertIn("Scan incomplete", cli.stderr)
+                    self.assertEqual(cli.stdout, "")
 
     def test_blocked_history_does_not_prove_a_reference_is_missing(self):
         self.write_note("source_trace_ids: [trc_missing]\n")

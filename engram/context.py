@@ -57,6 +57,11 @@ def tool_reply(request_id: Any, payload: dict, *, error: bool = False) -> dict:
     }}
 
 
+def normalize_item_id(value: str) -> str:
+    target = value.strip()
+    return target.removesuffix(".md") if "/" in target else target
+
+
 def validate_args(args: dict) -> None:
     for name, value in args.items():
         spec = CONTEXT_PROPERTIES.get(name)
@@ -80,7 +85,10 @@ def validate_args(args: dict) -> None:
             for item in value:
                 if not isinstance(item, str) or not item.strip():
                     raise ValueError("ids must contain non-empty strings")
-                parts = item.strip().removesuffix(".md").split("/")
+                target = normalize_item_id(item)
+                if is_valid_source_trace_id(target):
+                    continue
+                parts = target.split("/")
                 if any(not part or part.startswith(".") or "\\" in part or "\x00" in part for part in parts):
                     raise ValueError("Invalid memory ID")
 
@@ -97,6 +105,7 @@ class ItemReader:
         self.loaded: dict[str, TraceRecord | None] = {}
         self.fresh_complete = True
         self.settled: dict[str, TraceRecord] | None = None
+        self.settled_complete = False
         self.errors = []
 
     def trace(self, target: str) -> TraceRecord | None:
@@ -130,11 +139,16 @@ class ItemReader:
             record = self.loaded[rel]
             if record and record.trace_id == target:
                 return record
-        if self.history and is_valid_source_trace_id(target) and self.fresh_complete:
+        if self.history and is_valid_source_trace_id(target):
+            if not self.fresh_complete:
+                raise OSError("Fresh trace scan incomplete")
             if self.settled is None:
                 records, errors = scan_traces_with_errors(self.root, settled=True)
                 self.errors.extend(errors)
-                self.settled = {r.trace_id: r for r in records}
+                self.settled_complete = not errors
+                self.settled = {r.trace_id: r for r in records} if not errors else {}
+            if not self.settled_complete:
+                raise OSError("Settled trace scan incomplete")
             return self.settled.get(target)
         return None
 
@@ -180,7 +194,7 @@ class ItemReader:
             return {"id": target, "source_type": "trace", "kind": cap.kind, "domain": cap.domain,
                     "updated": cap.created_at, "actor": cap.actor, "body": cap.text,
                     **({"source_chat": cap.source_chat} if cap.source_chat is not None else {})}
-        if self.history and not target.startswith("dormant/"):
+        if self.history and not target.startswith(("dormant/", ".")):
             memory = self.document("dormant/" + target)
             if memory is not None:
                 return memory
@@ -375,7 +389,7 @@ def _items(budget: Budget, rows: list[dict], key: str, ceiling: int, *,
 def build_context(server: EngramMCPServer, args: dict, *, request_id: Any) -> dict:
     validate_args(args)
     query = args.get("query", "").strip()
-    ids = [value.strip().removesuffix(".md") for value in args.get("ids", [])]
+    ids = [normalize_item_id(value) for value in args.get("ids", [])]
     want_orient = args.get("orient", not (query or ids))
     budget = Budget(request_id, args.get("max_bytes", DEFAULT_MAX_BYTES))
     out = budget.out

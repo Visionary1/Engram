@@ -239,22 +239,31 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
 
     meta: dict[str, Any] = {}
     current_list_key: str | None = None
-    preceding_scalar: str | None = None
+    typed_field = None
+    source_list_indent = None
     for line in lines[1:end_idx]:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if preceding_scalar and (line[:1].isspace() or ":" not in stripped or re.match(r"^-(?:\s|$)", line)):
-            meta[preceding_scalar] = _INVALID_CHAT  # A multiline scalar or collection.
+        if typed_field and (line[:1].isspace() or ":" not in stripped or re.match(r"^-(?:\s|$)", line)):
+            if typed_field == "source_trace_ids" and current_list_key == typed_field:
+                entry = re.fullmatch(r"( *)-(?:[ \t]+(.*)|$)", line.rstrip("\r\n"))
+                if entry and (source_list_indent is None or source_list_indent == len(entry[1])):
+                    source_list_indent = len(entry[1])
+                    if not isinstance(meta[typed_field], list):
+                        meta[typed_field] = []
+                    meta[typed_field].append(_source_chat_scalar(entry[2] or ""))
+                    continue
+            # A continuation could change the value of a previously parsed scalar.
+            meta[typed_field] = _INVALID_CHAT
+            current_list_key = None
             continue
-        preceding_scalar = None
+        typed_field = None
         if current_list_key is not None and re.match(r"^\s*-(?:\s|$)", line):
             raw_item = re.sub(r"^\s*-\s*", "", line, count=1).rstrip("\r\n")
             if not isinstance(meta.get(current_list_key), list):
                 meta[current_list_key] = []
-            if current_list_key == "source_trace_ids":
-                meta[current_list_key].append(_source_chat_scalar(raw_item))
-            elif value := _strip_yaml_comment(raw_item):
+            if value := _strip_yaml_comment(raw_item):
                 meta[current_list_key].append(_unquote_yaml_scalar(value))
             else:
                 meta[current_list_key].append("")
@@ -267,12 +276,19 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
         if key in {"source_chat", "occurred_on"}:
             raw_value = line.rstrip("\r\n").split(":", 1)[1]
             meta[key] = _source_chat_scalar(raw_value) if key not in meta else _INVALID_CHAT
-            preceding_scalar = key
+            typed_field = key
             continue
-        if key == "source_trace_ids" and key in meta:
-            meta[key] = None
-            continue
-        val = _strip_yaml_comment(val)
+        if key == "source_trace_ids":
+            typed_field = key
+            source_list_indent = None
+            value = _strip_yaml_comment(val)
+            tail = val.strip()[len(value):]
+            if key in meta or (value and not re.fullmatch(r"(?:[ \t]+#.*)?", tail)):
+                meta[key] = None
+                continue
+            val = value
+        else:
+            val = _strip_yaml_comment(val)
         if key == "no_embed":
             if key in meta:
                 meta[key] = "duplicate no_embed"
