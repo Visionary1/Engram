@@ -104,19 +104,34 @@ def _tool_definitions(mode: Mode) -> list[dict[str, Any]]:
     return [defs[name] for name in spec.tools]
 
 
-_ATLAS_ENTRY_RE = re.compile(r"^- `([^`]+)` \[([^\]]+)\](?: \(review_by: (\d{4}-\d{2}-\d{2})\))?: (.*)$")
+_ATLAS_ENTRY_RE = re.compile(r"^- `(.+?)` \[([^\]]+)\](?: \(review_by: (\d{4}-\d{2}-\d{2})\))?: (.*)$")
+
+
+def _atlas_sections(atlas_text: str):
+    """Yield the original lines, keeping the leading Lenses section distinct from a domain named lenses."""
+    lines = []
+    heading = ""
+    is_lenses = False
+    for line in atlas_text.splitlines():
+        if line.startswith("## "):
+            yield heading, is_lenses, lines
+            is_lenses = not heading and line.strip().lower() == "## lenses"
+            heading = line
+            lines = []
+        else:
+            lines.append(line)
+    yield heading, is_lenses, lines
 
 
 def _atlas_metadata(atlas_text: str):
     """ATLAS omits timestamps. Use its published entry order on a cold vault."""
-    section = ""
-    for line in atlas_text.splitlines():
-        if line.startswith("## "):
-            section = line[3:].strip()
-        elif section and (match := _ATLAS_ENTRY_RE.match(line)):
-            item_id, kind, review_by, summary = match.groups()
-            scope = "lens" if section.lower() == "lenses" else "memory"
-            yield item_id, scope, "lenses" if scope == "lens" else section, kind, summary, review_by
+    for heading, is_lenses, lines in _atlas_sections(atlas_text):
+        if heading:
+            for line in lines:
+                if match := _ATLAS_ENTRY_RE.match(line):
+                    item_id, kind, review_by, summary = match.groups()
+                    domain = item_id.partition("/")[0]
+                    yield item_id, "lens" if is_lenses else "memory", domain, kind, summary, review_by
 
 
 def _summarize_metadata(rows: Iterable) -> dict[str, Any]:
@@ -143,16 +158,21 @@ def _summarize_metadata(rows: Iterable) -> dict[str, Any]:
 
 
 def _filter_atlas_domain(atlas_text: str, domain: str) -> str:
-    target = f"## {domain.strip().lower()}"
-    lines = atlas_text.splitlines()
+    target = domain.strip().lower()
     out: list[str] = []
-    keep = False
-    for line in lines:
-        if line.startswith("## "):
-            header = line.strip().lower()
-            keep = header in {"## lenses", target}
-        if keep or line.startswith("# "):
-            out.append(line)
+    for heading, is_lenses, lines in _atlas_sections(atlas_text):
+        if not heading:
+            out.extend(line for line in lines if line.startswith("# "))
+            continue
+        # A display title can lose information when Unicode letters change case.
+        # The renderer writes the canonical domain in every entry ID.
+        if lines and lines[0].startswith("- `") and "/" in lines[0]:
+            section_domain = lines[0][3:].partition("/")[0]
+        else:
+            section_domain = heading[3:].strip()
+        if is_lenses or section_domain.lower() == target:
+            out.append(heading)
+            out.extend(lines)
     return "\n".join(out).strip()
 
 

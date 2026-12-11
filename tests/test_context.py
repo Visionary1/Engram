@@ -107,7 +107,7 @@ class ContextTests(unittest.TestCase):
 
     def test_short_atlas_releases_room_for_domain_metadata(self):
         self.memory("a", "one")
-        (self.root / "ATLAS.md").write_text("# Atlas\n## work\n- `work/a` [entity]: one\n")
+        (self.root / "ATLAS.md").write_text("# Atlas\n## Work\n- `work/a` [entity]: one\n")
         (self.root / "COMPASS.md").write_text("y" * 7000)
         out, size = self.on_wire({"orient": True, "include_atlas": True, "max_bytes": 2000})
         self.assertEqual(out["orient"]["domains"][0]["domain"], "work")
@@ -341,7 +341,7 @@ class ContextTests(unittest.TestCase):
         block = '한글😀"\\\t\n' * 1000
         self.memory("budget", "needle\n" + block)
         (self.root / "COMPASS.md").write_text(block)
-        (self.root / "ATLAS.md").write_text("# Atlas\n## work\n" + block)
+        (self.root / "ATLAS.md").write_text("# Atlas\n## Work\n" + block)
         self.capture_file("fresh", "fresh")
         args = {"orient": True, "include_atlas": True, "ids": ["work/budget"], "query": "needle"}
         requests = [{"jsonrpc": "2.0", "id": 'quoted"😀' * 5, "method": "tools/call",

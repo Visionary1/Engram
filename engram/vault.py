@@ -1106,7 +1106,7 @@ def render_atlas(memories: list[DocRecord]) -> str:
     lines.append("")
 
     for domain in sorted(by_domain):
-        lines.append(f"## {domain}")
+        lines.append(f"## {domain.title()}")
         for d in sorted(by_domain[domain], key=lambda item: item.id):
             due = f" (review_by: {d.review_by})" if d.review_by else ""
             lines.append(f"- `{d.id}` [{d.kind}]{due}: {d.summary or d.title}")

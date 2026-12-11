@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from engram.context import compact_json, tool_reply
 from engram.digest import build_digest
+from engram.lint import lint_vault
 from engram.mcp_server import EngramMCPServer
 from engram.types import EmbedConfig
 from engram.vault import init_vault, load_index_file, write_atlas
@@ -30,7 +31,7 @@ class OrientationTests(unittest.TestCase):
     def memory(self, directory, name, *, kind="entity", updated="2020-01-01", status="active", due=""):
         path = self.root / directory / (name + ".md")
         path.parent.mkdir(exist_ok=True, parents=True)
-        path.write_text(f"---\nkind: {kind}\nupdated: {updated}\nstatus: {status}\n"
+        path.write_text(f"---\ntitle: {name}\nkind: {kind}\nupdated: {updated}\nstatus: {status}\n"
                         f"summary: Sample {name}\nreview_by: {due}\n---\nBody.\n", encoding="utf-8")
 
     def test_index_recency_active_scope_and_workflow_cap_without_atlas_or_scan(self):
@@ -52,6 +53,48 @@ class OrientationTests(unittest.TestCase):
         self.assertEqual(result["domains"], [{"domain": "sample", "active_memories": 13, "overdue_reviews": 1,
                                              "recent": expected[:4]}])
         self.assertEqual(self.server.call_tool("mem_context", {})["orient"]["workflows"], result["workflows"])
+
+    def test_atlas_headings_and_domain_ids_round_trip_before_and_after_indexing(self):
+        domains = {"anchors": "Anchors", "long-term": "Long-Term", "long_term": "Long_Term",
+                   "lenses": "Lenses", "ßeta": "Sseta"}
+        for slug in domains:
+            self.memory(f"memories/{slug}", "entry")
+        self.memory("lenses", "base", kind="lens")
+        atlas = write_atlas(self.root)
+        headings = [line for line in atlas.splitlines() if line.startswith("## ")]
+        self.assertEqual(headings, ["## Lenses"] + [f"## {domains[slug]}" for slug in sorted(domains)])
+        for indexed in (False, True):
+            if indexed:
+                self.server.index.sync(embed_missing=False)
+            self.assertNotIn("ßeta/entry", self.server.orient({"domain": "sseta"})["atlas"])
+            for slug, title in domains.items():
+                with self.subTest(indexed=indexed, domain=slug):
+                    result = self.server.orient({"domain": slug})
+                    self.assertEqual([row["domain"] for row in result["domains"]], sorted(domains))
+                    self.assertEqual(result["lenses"], [{"id": "lenses/base", "summary": "Sample base"}])
+                    self.assertEqual(result["atlas"].splitlines(), [
+                        "# Vault Atlas", "## Lenses", "- `lenses/base` [lens]: Sample base", "",
+                        f"## {title}", f"- `{slug}/entry` [entity]: Sample entry",
+                    ])
+
+    def test_domain_filter_and_cold_metadata_accept_a_backtick_in_the_first_id(self):
+        self.memory("memories/ßeta", "a`b")
+        self.memory("memories/ßeta", "second")
+        write_atlas(self.root)
+        cold = self.server.orient({"domain": "ßeta"})
+        self.assertIn("## Sseta", cold["atlas"])
+        self.assertIn("`ßeta/a`b`", cold["atlas"])
+        self.assertEqual(cold["domains"][0]["recent"], ["ßeta/a`b", "ßeta/second"])
+        self.server.index.sync(embed_missing=False)
+        self.assertEqual(self.server.orient({"domain": "ßeta"}), cold)
+
+    def test_lint_detects_old_heading_until_atlas_is_rebuilt(self):
+        self.memory("memories/sample", "entry")
+        atlas = write_atlas(self.root)
+        (self.root / "ATLAS.md").write_text(atlas.replace("## Sample", "## sample"))
+        self.assertEqual([i.code for i in lint_vault(self.root) if i.severity == "error"], ["ATLAS_DRIFT"])
+        self.assertEqual(write_atlas(self.root), atlas)
+        self.assertEqual([i.code for i in lint_vault(self.root) if i.severity == "error"], [])
 
     def test_fallback_for_missing_and_unusable_indexes_and_wire_omissions(self):
         for i in range(12):
