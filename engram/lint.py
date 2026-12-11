@@ -220,9 +220,11 @@ def _lint_generation(vault_path: Path, today: str | None, stale_memory_days: int
             )
 
     all_ids = {d.id for d in memories}
-    memory_scan_blocked = bool(memory_errors) or any(
-        p in {"memories", "lenses", "dormant"} or p.startswith(("memories/", "lenses/", "dormant/"))
-        for p in blocked_paths
+    blocked_roots = {path.partition("/")[0] for path in blocked_paths}
+    memory_scan_blocked = bool(memory_errors or blocked_roots & {"memories", "lenses", "dormant"})
+    # Only errors known to be in dormant can be ignored when comparing the active atlas.
+    atlas_scan_blocked = bool(blocked_roots & {"memories", "lenses"}) or any(
+        error.path.partition("/")[0] != "dormant" for error in memory_errors
     )
 
     if compass_text is not None and not memory_scan_blocked:
@@ -439,7 +441,7 @@ def _lint_generation(vault_path: Path, today: str | None, stale_memory_days: int
             except (OSError, PermissionError, UnicodeDecodeError) as exc:
                 record_blocked(atlas_path, exc)
             else:
-                if not memory_scan_blocked and actual_atlas != expected_atlas:
+                if not atlas_scan_blocked and actual_atlas != expected_atlas:
                     issues.append(LintIssue("error", "ATLAS_DRIFT", "ATLAS.md", "ATLAS.md is out of sync (run build-atlas)"))
 
     traces, cap_errors = scan_traces_with_errors(vault_path)
@@ -449,7 +451,11 @@ def _lint_generation(vault_path: Path, today: str | None, stale_memory_days: int
         cap_errors = [*cap_errors, *settled_errors]
         known_ids = {r.trace_id for r in traces}
         known_ids.update(r.trace_id for r in settled)
-        if not cap_errors:
+        trace_scan_blocked = bool(cap_errors) or any(
+            path in {"traces", "traces/fresh", "traces/settled"} or path.startswith(("traces/fresh/", "traces/settled/"))
+            for path in blocked_paths
+        )
+        if not trace_scan_blocked:
             for memory in referenced:
                 for trace_id in memory.source_trace_ids:
                     if trace_id not in known_ids:

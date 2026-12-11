@@ -78,6 +78,14 @@ class IndexRegressionTests(unittest.TestCase):
         self.assertEqual(errors(), {("memories/life/note.md", "BROKEN_LINK"),
                                     ("COMPASS.md", "BROKEN_LINK"), ("ATLAS.md", "ATLAS_DRIFT")})
 
+    def test_unreadable_dormant_memory_keeps_active_atlas_check(self):
+        dormant = self.vault / "dormant/retired.md"
+        dormant.write_bytes(b"\xff")
+        (self.vault / "COMPASS.md").write_text("[[life/absent]]")
+        (self.vault / "ATLAS.md").write_text("# Out of date\n")
+        errors = {(issue.path, issue.code) for issue in lint_vault(self.vault) if issue.severity == "error"}
+        self.assertEqual(errors, {("dormant/retired.md", "BAD_MEMORY"), ("ATLAS.md", "ATLAS_DRIFT")})
+
     def test_embedding_writeback_checks_current_memory_and_trace_owners(self):
         idx = EngramIndex(self.vault, EmbedConfig(model="test", dim=2))
         notes = {}
