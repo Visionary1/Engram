@@ -22,7 +22,7 @@ AI 에이전트를 업무나 개인 프로젝트에 꾸준히 쓰다 보면 세 
 
 ## 어떻게 동작하나요?
 
-Engram은 **읽기와 쓰기 경로를 분리한 세 단계(CQRS)**로 동작해요.
+Engram은 **읽기와 쓰기 경로를 분리한 세 단계**(CQRS)로 동작해요.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-ko-dark.svg">
