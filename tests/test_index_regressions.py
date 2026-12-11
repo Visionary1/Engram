@@ -20,7 +20,7 @@ from engram.index import EngramIndex
 from engram.lint import lint_vault
 from engram.mcp_server import EngramMCPServer
 from engram.types import EmbedConfig
-from engram.vault import MIGRATION_MARKER, MigrationRecoveryRequired, VaultBoundaryError, init_vault, write_trace, write_atlas
+from engram.vault import MIGRATION_MARKER, MigrationRecoveryRequired, VaultBoundaryError, init_vault, load_memory, write_trace, write_atlas
 
 
 class IndexRegressionTests(unittest.TestCase):
@@ -77,6 +77,45 @@ class IndexRegressionTests(unittest.TestCase):
         target.unlink()
         self.assertEqual(errors(), {("memories/life/note.md", "BROKEN_LINK"),
                                     ("COMPASS.md", "BROKEN_LINK"), ("ATLAS.md", "ATLAS_DRIFT")})
+
+    def test_embedding_writeback_checks_current_memory_and_trace_owners(self):
+        idx = EngramIndex(self.vault, EmbedConfig(model="test", dim=2))
+        notes = {}
+        for name in ("removed", "edited", "private", "pending", "shared"):
+            note = self.memory.with_name(name + ".md")
+            note.write_text(f"---\ntitle: {name}\n---\nBefore update.\n")
+            notes[name] = note
+        # Both paths own the same hash. Withdrawing one must preserve the other.
+        self.memory.with_name("shared-copy.md").write_text(notes["shared"].read_text())
+        gone = write_trace(self.vault, mode="rw", text="Retired trace.")
+        edited = write_trace(self.vault, mode="rw", text="Earlier wording.")
+        kept = write_trace(self.vault, mode="rw", text="Current trace.")
+        expected = {load_memory(self.vault, p).content_hash for p in (self.memory, notes["shared"])}
+        expected.add(kept.content_hash)
+
+        def embed(texts, **kwargs):
+            notes["removed"].unlink()
+            notes["edited"].write_text("Changed content.")
+            notes["private"].write_text("---\nno_embed: true\n---\nPrivate.")
+            (self.vault / gone.rel_path).rename(self.vault / "traces/settled/gone.json")
+            self.idx.sync(force_rebuild=True)
+            # Also cover canonical edits that arrived after the last published generation.
+            notes["shared"].unlink()
+            note = notes["pending"]
+            note.write_text(note.read_text().replace("title:", "no_embed: true\ntitle:"))
+            path = self.vault / edited.rel_path
+            data = json.loads(path.read_text())
+            data["text"] = "New wording."
+            path.write_text(json.dumps(data))
+            return [array.array("f", [1, 0]) for _ in texts]
+
+        with patch.object(idx.embedder, "embed_batch", side_effect=embed):
+            info = idx.sync(embed_missing=True)
+        self.assertEqual(info["scan_errors"], [])
+        with contextlib.closing(sqlite3.connect(self.db)) as conn:
+            actual = {r[0] for r in conn.execute("SELECT content_hash FROM embedding_cache")}
+        self.assertEqual(actual, expected)
+        self.assertEqual(info["embedded_now"], len(expected))
 
     def files(self):
         return {
@@ -425,7 +464,7 @@ os._exit(0)
         def connect(*args, **kwargs):
             conn = real_connect(*args, **kwargs)
             def trace(sql):
-                if sql.startswith("INSERT OR REPLACE INTO embedding_cache"):
+                if sql.startswith("INSERT OR IGNORE INTO embedding_cache"):
                     cache_write_locked.append(not lock_available())
             conn.set_trace_callback(trace)
             return conn

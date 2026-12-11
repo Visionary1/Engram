@@ -1230,12 +1230,26 @@ class EngramIndex:
             dim = self.embed_config.dim
             with (vault_generation_lock(self.vault_path), _vault_lock(self.vault_path, ".sync.lock"),
                   _connect(self.vault_path, self.db_path) as conn):
+                # A rebuild or an unpublished file edit can retire an owner during the network call.
+                files, errors = scan_index_files(self.vault_path)
+                changes = _index_changes(self.vault_path, _manifest(conn), files, errors)
+                if changes.errors:
+                    info.update(scan_errors=[asdict(error) for error in changes.errors], embed_error=embed_error)
+                    return info
+                owners = conn.execute(
+                    "SELECT 'memory', id, content_hash FROM memories WHERE no_embed=0 "
+                    "UNION ALL SELECT 'trace', trace_id, content_hash FROM traces"
+                )
+                live = {digest for kind, item_id, digest in owners if (kind, item_id) not in changes.hidden}
+                live.update(r.content_hash for r in changes.records if isinstance(r, TraceRecord) or not r.no_embed)
                 for content_hash, vec in computed_vecs:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO embedding_cache (content_hash, model, dim, vec) VALUES (?, ?, ?, ?)",
+                    if content_hash not in live:
+                        continue
+                    inserted = conn.execute(
+                        "INSERT OR IGNORE INTO embedding_cache (content_hash, model, dim, vec) VALUES (?, ?, ?, ?)",
                         (content_hash, model, dim, vec.tobytes()),
                     )
-                    embedded_now += 1
+                    embedded_now += inserted.rowcount
 
         info.update(embedded_now=embedded_now, embed_error=embed_error)
         return info
