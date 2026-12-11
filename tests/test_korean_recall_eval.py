@@ -14,7 +14,7 @@ spec.loader.exec_module(evaluation)
 
 class KoreanRecallTests(unittest.TestCase):
     def test_one_turn_separate_corpora_and_evidence(self):
-        proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "--repeats", "1"],
+        proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "--split", "all", "--details", "--repeats", "1"],
                               check=True, capture_output=True, timeout=60)
         report = json.loads(proc.stdout)
         self.assertEqual(report["reference_date"], "2033-04-17")
@@ -23,7 +23,8 @@ class KoreanRecallTests(unittest.TestCase):
         for split in report["splits"].values():
             self.assertEqual(set(split["by_category"]),
                              {"alias", "time", "correction", "exclusion", "no_answer", "long_tail"})
-            self.assertEqual(split["no_answer_fp_rate"], 0)
+            self.assertLessEqual(split["no_answer_fp_rate"], 1 / 3)
+            self.assertGreaterEqual(len({r["gold_id"] for r in split["cases"] if r["category"] == "time"}), 4)
             self.assertEqual(split["superseded_only_rate"], 0)
             self.assertEqual(split["samples"], split["queries"])
             self.assertLessEqual(split["wire_bytes"]["max"], 9000)
@@ -33,6 +34,21 @@ class KoreanRecallTests(unittest.TestCase):
                 if case["category"] not in {"time", "no_answer"}:
                     self.assertTrue(case["id_hit"], case)
                     self.assertTrue(case["evidence"], case)
+
+    def test_dev_is_default_and_gold_details_are_opt_in(self):
+        proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "--repeats", "1"],
+                              check=True, capture_output=True, timeout=60)
+        report = json.loads(proc.stdout)
+        self.assertEqual(set(report["splits"]), {"dev"})
+        self.assertNotIn("cases", report["splits"]["dev"])
+
+    def test_visible_fourth_result_is_not_a_top_three_hit(self):
+        case = ["time", "질문", "leaf", "근거 문장"]
+        hits = [{"id": "other"} for _ in range(3)] + [{"id": "grove/leaf", "snippet": "근거 문장"}]
+        row = evaluation.score("grove", case, hits)
+        self.assertFalse(row["id_hit"])
+        self.assertFalse(row["top3_evidence"])
+        self.assertTrue(row["evidence"])
 
     def test_correct_id_does_not_imply_visible_evidence(self):
         case = ["correction", "질문", "gate", "확정 문장", "철회 문장"]

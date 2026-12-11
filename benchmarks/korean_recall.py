@@ -26,9 +26,9 @@ def build_vault(vault, fixture):
     timeline = fixture["timeline"]
     topic = timeline["topic"]
     notes = list(fixture["notes"])
-    for i, (value, date) in enumerate(zip(timeline["values"], timeline["dates"], strict=True)):
+    for i, (slug, value, date) in enumerate(timeline["events"]):
         # An old policy was edited today. File edit order is deliberately independent of enactment.
-        notes.append({"slug": f"period-{i}", "title": topic, "body": f"{topic} 표식은 {value}이다.",
+        notes.append({"slug": slug, "title": topic, "body": f"{topic} 표식은 {value}이다.",
                       "occurred_on": date, "updated": (REFERENCE_DATE - dt.timedelta(days=i)).isoformat()})
     for note in notes:
         folder = "dormant" if note.get("dormant") else "memories"
@@ -77,12 +77,16 @@ def score(domain, case, hits):
     category, query, slug, evidence, *obsolete = case
     top = hits[:3]
     gold = f"{domain}/{slug}" if slug else None
-    texts = [(row.get("body", ""), row.get("snippet", "")) for row in top]
-    matched = [parts for row, parts in zip(top, texts) if row["id"] == gold]
-    supported = any(evidence in part for parts in matched for part in parts) if evidence else False
-    obsolete_seen = any(old in part for old in obsolete for parts in texts for part in parts)
+    def visible(row, sentence):
+        return any(sentence in row.get(key, "") for key in ("body", "snippet"))
+
+    matched = [row for row in hits if row["id"] == gold]
+    supported = bool(evidence) and any(visible(row, evidence) for row in matched)
+    top_ids = [row["id"] for row in top]
+    obsolete_seen = any(visible(row, old) for old in obsolete for row in hits)
     return {"category": category, "query": query, "gold_id": gold, "gold_evidence": evidence,
-            "top3": [row["id"] for row in top], "id_hit": bool(matched), "evidence": supported,
+            "top3": top_ids, "id_hit": gold in top_ids, "evidence": supported,
+            "top3_evidence": any(row["id"] == gold and visible(row, evidence) for row in top),
             "superseded_only": obsolete_seen and not supported, "false_positive": gold is None and bool(hits)}
 
 
@@ -91,12 +95,13 @@ def quality(rows):
     def rate(population, key):
         return sum(row[key] for row in population) / len(population) if population else None
     return {"top3_id_recall": rate(answerable, "id_hit"), "evidence_included_rate": rate(answerable, "evidence"),
+            "top3_evidence_rate": rate(answerable, "top3_evidence"),
             "evidence_given_hit": rate([row for row in answerable if row["id_hit"]], "evidence"),
             "superseded_only_rate": rate([row for row in rows if row["category"] == "correction"], "superseded_only"),
             "no_answer_fp_rate": rate([row for row in rows if not row["gold_id"]], "false_positive")}
 
 
-def evaluate(vault, fixture, repeats):
+def evaluate(vault, fixture, repeats, details):
     build_vault(vault, fixture)
     timings, sizes, rows = [], [], []
     with subprocess.Popen([sys.executable, "-B", __file__, "--serve", str(vault)], cwd=ROOT,
@@ -126,12 +131,14 @@ def evaluate(vault, fixture, repeats):
                            "variance_ms2": statistics.pvariance(timings)},
             "wire_bytes": {"median": statistics.median(sizes), "max": max(sizes)},
             "by_category": {k: quality([r for r in rows if r["category"] == k])
-                            for k in sorted({row["category"] for row in rows})}, "cases": rows}
+                            for k in sorted({row["category"] for row in rows})}, **({"cases": rows} if details else {})}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--split", choices=("dev", "holdout", "all"), default="dev")
+    parser.add_argument("--details", action="store_true", help="Include per-query gold labels and returned IDs")
     parser.add_argument("--serve", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.serve:
@@ -140,10 +147,13 @@ def main():
         parser.error("--repeats must be positive")
     fixtures = json.loads((HERE / "korean_recall_cases.json").read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory() as directory:
-        report = {split: evaluate(Path(directory) / split, fixture, args.repeats)
-                  for split, fixture in fixtures.items()}
+        report = {split: evaluate(Path(directory) / split, fixture, args.repeats, args.details)
+                  for split, fixture in fixtures.items() if args.split in (split, "all")}
+    command = f"python3 benchmarks/korean_recall.py --split {args.split} --repeats {args.repeats}"
+    if args.details:
+        command += " --details"
     print(json.dumps({"reference_date": REFERENCE_DATE.isoformat(), "repeats": args.repeats,
-                      "command": f"python3 benchmarks/korean_recall.py --repeats {args.repeats}", "splits": report},
+                      "command": command, "splits": report},
                      ensure_ascii=False, indent=2))
 
 
