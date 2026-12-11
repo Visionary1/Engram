@@ -12,7 +12,7 @@ from .index import EngramIndex
 from .lint import lint_vault
 from .mcp_server import EngramMCPServer
 from .types import EmbedConfig, Mode
-from .vault import init_vault, write_trace, write_atlas
+from .vault import init_vault, write_atlas
 
 
 def _embed_config_from_args(args: argparse.Namespace) -> EmbedConfig:

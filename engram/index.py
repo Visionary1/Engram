@@ -1625,14 +1625,7 @@ class EngramIndex:
             token for term in (query, *expanded_terms) for token in TOKEN_RE.findall(_nfc(term).lower())
         ))
 
-        def run_memory_fts(
-            q_text: str,
-            *,
-            prefix: str,
-            w_word: float,
-            w_tri: float,
-            w_compact: float,
-        ) -> None:
+        def run_memory_fts(q_text: str) -> None:
             wq = _fts_word_query(q_text, cols)
             tq = _fts_tri_query(q_text, cols)
             cq = _fts_compact_query(q_text, history=include_history)
@@ -1640,26 +1633,19 @@ class EngramIndex:
                 rows = _fts_matches(conn, "memories_fts_word", wq, overlay=overlay,
                                     filters=memory_filter_sql, params=memory_filter_params, limit=40)
                 for rank, row in enumerate(rows, start=1):
-                    add_signal(("memory", row["id"]), f"{prefix}word", w_word / (RRF_K + rank))
+                    add_signal(("memory", row["id"]), "fts_word", 1.0 / (RRF_K + rank))
             if tq:
                 rows = _fts_matches(conn, "memories_fts_tri", tq, overlay=overlay,
                                     filters=memory_filter_sql, params=memory_filter_params, limit=40)
                 for rank, row in enumerate(rows, start=1):
-                    add_signal(("memory", row["id"]), f"{prefix}tri", w_tri / (RRF_K + rank))
+                    add_signal(("memory", row["id"]), "fts_tri", 0.85 / (RRF_K + rank))
             if cq:
                 rows = _fts_matches(conn, "memories_fts_tri", cq, overlay=overlay,
                                     filters=memory_filter_sql, params=memory_filter_params, limit=40)
                 for rank, row in enumerate(rows, start=1):
-                    add_signal(("memory", row["id"]), f"{prefix}compact", w_compact / (RRF_K + rank))
+                    add_signal(("memory", row["id"]), "fts_compact", 0.65 / (RRF_K + rank))
 
-        def run_cap_fts(
-            q_text: str,
-            *,
-            prefix: str,
-            w_word: float,
-            w_tri: float,
-            w_compact: float,
-        ) -> None:
+        def run_cap_fts(q_text: str) -> None:
             cwq = _fts_word_query(q_text)
             ctq = _fts_tri_query(q_text, "{text entities}")
             ccq = _fts_compact_query(q_text)
@@ -1667,20 +1653,20 @@ class EngramIndex:
                 rows = _fts_matches(conn, "traces_fts_word", cwq, overlay=overlay,
                                     filters=cap_filter_sql, params=cap_filter_params, limit=20)
                 for rank, row in enumerate(rows, start=1):
-                    add_signal(("trace", row["trace_id"]), f"{prefix}word", w_word / (RRF_K + rank))
+                    add_signal(("trace", row["trace_id"]), "fts_word", 1.0 / (RRF_K + rank))
             if ctq:
                 rows = _fts_matches(conn, "traces_fts_tri", ctq, overlay=overlay,
                                     filters=cap_filter_sql, params=cap_filter_params, limit=20)
                 for rank, row in enumerate(rows, start=1):
-                    add_signal(("trace", row["trace_id"]), f"{prefix}tri", w_tri / (RRF_K + rank))
+                    add_signal(("trace", row["trace_id"]), "fts_tri", 0.85 / (RRF_K + rank))
             if ccq:
                 rows = _fts_matches(conn, "traces_fts_tri", ccq, overlay=overlay,
                                     filters=cap_filter_sql, params=cap_filter_params, limit=20)
                 for rank, row in enumerate(rows, start=1):
-                    add_signal(("trace", row["trace_id"]), f"{prefix}compact", w_compact / (RRF_K + rank))
+                    add_signal(("trace", row["trace_id"]), "fts_compact", 0.65 / (RRF_K + rank))
 
-        run_memory_fts(query, prefix="fts_", w_word=1.0, w_tri=0.85, w_compact=0.65)
-        run_cap_fts(query, prefix="fts_", w_word=1.0, w_tri=0.85, w_compact=0.65)
+        run_memory_fts(query)
+        run_cap_fts(query)
         if expanded_terms:
             alias_memory_cols = "{title summary active_body history_body}" if include_history else "{title summary active_body}"
             alias_word_q = _fts_phrase_word_query(expanded_terms, alias_memory_cols)
@@ -1742,9 +1728,8 @@ class EngramIndex:
             title_compact = _compact_key(row["title"])
             memory_id_compact = _compact_key(memory_id)
             alias_compacts = {
-                _compact_key(a)
-                for a in memory_aliases_by_id.get(memory_id, ())
-                if _compact_key(a)
+                compact for alias in memory_aliases_by_id.get(memory_id, ())
+                if (compact := _compact_key(alias))
             }
             if q_raw_low == memory_id.lower() or (
                 q_compact
