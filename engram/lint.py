@@ -220,10 +220,9 @@ def _lint_generation(vault_path: Path, today: str | None, stale_memory_days: int
             )
 
     all_ids = {d.id for d in memories}
-    blocked_roots = {path.partition("/")[0] for path in blocked_paths}
-    memory_scan_blocked = bool(memory_errors or blocked_roots & {"memories", "lenses", "dormant"})
-    # Only errors known to be in dormant can be ignored when comparing the active atlas.
-    atlas_scan_blocked = bool(blocked_roots & {"memories", "lenses"}) or any(
+    # The layout inspection also visits directories excluded from the record inventories.
+    memory_scan_blocked = bool(memory_errors)
+    atlas_scan_blocked = any(
         error.path.partition("/")[0] != "dormant" for error in memory_errors
     )
 
@@ -451,11 +450,7 @@ def _lint_generation(vault_path: Path, today: str | None, stale_memory_days: int
         cap_errors = [*cap_errors, *settled_errors]
         known_ids = {r.trace_id for r in traces}
         known_ids.update(r.trace_id for r in settled)
-        trace_scan_blocked = bool(cap_errors) or any(
-            path in {"traces", "traces/fresh", "traces/settled"} or path.startswith(("traces/fresh/", "traces/settled/"))
-            for path in blocked_paths
-        )
-        if not trace_scan_blocked:
+        if not cap_errors:
             for memory in referenced:
                 for trace_id in memory.source_trace_ids:
                     if trace_id not in known_ids:

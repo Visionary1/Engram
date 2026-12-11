@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import sqlite3
@@ -212,6 +213,33 @@ class SourceTraceTests(unittest.TestCase):
                     self.assertNotEqual(cli.returncode, 0)
                     self.assertIn("Scan incomplete", cli.stderr)
                     self.assertEqual(cli.stdout, "")
+
+    def test_inspection_failure_only_suppresses_checks_using_that_inventory(self):
+        self.write_note('source_trace_ids: ["trc_missing"]\n')
+        (self.vault / "COMPASS.md").write_text("[[demo/missing]]\n")
+        (self.vault / "ATLAS.md").write_text("# Stale atlas\n")
+        checks = {"BROKEN_LINK", "ATLAS_DRIFT", "BROKEN_SOURCE_TRACE"}
+        cases = {
+            "memories/demo/.hidden": checks, "dormant/.hidden": checks, "lenses/.hidden": checks,
+            "traces/settled/.hidden": checks, "traces/fresh/nested": checks, "traces/other": checks,
+            "memories/demo/visible": {"BROKEN_SOURCE_TRACE"},
+            "dormant/visible": {"ATLAS_DRIFT", "BROKEN_SOURCE_TRACE"},
+            "traces/settled/visible": {"BROKEN_LINK", "ATLAS_DRIFT"},
+        }
+        for rel, expected in cases.items():
+            with self.subTest(directory=rel):
+                path = self.vault / rel
+                path.mkdir()
+                path.chmod(0)
+                try:
+                    if os.access(path, os.R_OK | os.X_OK):
+                        self.skipTest("Directory permissions are not enforced for this user")
+                    issues = lint_vault(self.vault)
+                finally:
+                    path.chmod(0o700)
+                    path.rmdir()
+                self.assertIn(("INSPECTION_BLOCKED", rel), {(i.code, i.path) for i in issues})
+                self.assertEqual(checks & {i.code for i in issues}, expected)
 
     def test_blocked_history_does_not_prove_a_reference_is_missing(self):
         self.write_note("source_trace_ids: [trc_missing]\n")
