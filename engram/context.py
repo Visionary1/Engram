@@ -166,6 +166,7 @@ class ItemReader:
                 body = (body + "\n\n" + memory.history_body).strip()
             return {"id": memory.id, "source_type": "memory", "title": memory.title, "kind": memory.kind,
                     "domain": memory.domain, "updated": memory.updated, "summary": memory.summary, "body": body,
+                    **({"occurred_on": memory.occurred_on} if memory.occurred_on else {}),
                     **({"source_trace_ids": list(memory.source_trace_ids)} if memory.source_trace_ids else {}),
                     **({"source_chat": memory.source_chat} if memory.source_chat is not None else {})}
         return None
@@ -402,8 +403,9 @@ def build_context(server: EngramMCPServer, args: dict, *, request_id: Any) -> di
         for hit in recall["hits"]:
             row = {k: hit[k] for k in ("id", "source_type", "title", "summary", "domain", "kind",
                                        "updated", "review_by", "snippet")}
-            if "source_chat" in hit:
-                row["source_chat"] = hit["source_chat"]
+            for optional in ("source_chat", "occurred_on"):
+                if optional in hit:
+                    row[optional] = hit[optional]
             if "body" in hit:
                 row["body"] = hit["body"]
             if args.get("debug"):

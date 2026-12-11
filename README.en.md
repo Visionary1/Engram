@@ -79,6 +79,8 @@ Search uses words and three-character sequences (trigrams), accounts for differe
 
 For a new material decision or correction, a canonical note can list its supporting trace IDs in frontmatter, for example `source_trace_ids: [trc_example]`. Replace the example with a real ID. Reading the note by ID returns these references. To read a settled source, pass its ID and `include_history: true` to `mem_context`. When merging conclusions, carry forward only sources that still support the combined claim. Keep the evidence for a retracted claim in its History. Count repeated reports of one source as one piece of evidence.
 
+When a note covers a single dated event, set `occurred_on` to a calendar day or month, for example `2031-03-12` or `2031-03`. Omit it for uncertain dates and notes covering multiple events. A query such as “last month gate procedure” gives matching event dates a small boost among relevant results. Keep `updated` for the edit date and `review_by` for the review deadline.
+
 Use the `workflow` kind for a repeatable procedure, such as a release checklist. To find procedures later, pass `kind: "workflow"` to `mem_context` with a query. In the example below, `source_chat` identifies the conversation where the team agreed on the steps. Give the conversation identifier on one line, up to 200 characters. Use `source_ref` on a canonical note for a file or document citation.
 
 ```sh

@@ -96,6 +96,7 @@ class DocRecord:
     no_embed: bool = False
     source_chat: str | None = None
     source_trace_ids: tuple[str, ...] = ()
+    occurred_on: str | None = None
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,7 @@ class RecallHit:
     linked_ids: tuple[str, ...] = field(default_factory=tuple)
     via_graph: bool = False
     source_chat: str | None = None
+    occurred_on: str | None = None
 
 
 class SyncResult(TypedDict):

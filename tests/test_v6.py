@@ -148,7 +148,7 @@ class VocabularyTests(unittest.TestCase):
                 self.assertEqual(db_path.read_bytes(), snapshot)
                 self.assertEqual(server.index.sync(force_rebuild=rebuild)["total_memories"], 1)
                 with contextlib.closing(sqlite3.connect(db_path)) as db:
-                    self.assertEqual(db.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone(), ("6",))
+                    self.assertEqual(db.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone(), ("7",))
                     self.assertEqual(db.execute("SELECT * FROM embedding_cache").fetchall(), [cached])
                     self.assertEqual(db.execute("SELECT * FROM query_embedding_cache").fetchall(), [query])
                     self.assertFalse(db.execute("SELECT name FROM sqlite_master WHERE name IN ('docs','captures','docs_fts_word')").fetchall())

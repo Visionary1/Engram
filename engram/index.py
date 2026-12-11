@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import array
+import calendar
 import contextlib
 import datetime as dt
 import fcntl
@@ -37,9 +38,56 @@ from .vault import (
 
 TOKEN_RE = re.compile(r"[0-9A-Za-z가-힣_]+")
 COMPACT_SEP_RE = re.compile(r"[^0-9A-Za-z가-힣]+")
-SCHEMA_VERSION = "6"
+SCHEMA_VERSION = "7"
 RRF_K = 40.0
 _FLOAT_ITEMSIZE = array.array("f").itemsize
+
+_QUERY_DATE_RE = re.compile(
+    r"(?<![\w./-])(?:"
+    r"(?P<numeric>[0-9]{4}[-./][0-9]+(?:[-./][0-9]+)?)(?![A-Za-z0-9_]|[./-][0-9])"
+    r"|(?P<year>[0-9]{4})\s*년(?:\s*(?P<month>[0-9]+)\s*월(?:\s*(?P<day>[0-9]+)\s*일)?)?"
+    r"|(?P<relative>지난\s*달|저번\s*달|이번\s*달|작년|지난해|올해|(?:last|this)\s+(?:month|year)\b)"
+    r"(?=$|[^\w]|(?:에는|에도|에서|에|엔|의|은|는|과|와|만|도)(?!\w)))",
+    re.IGNORECASE,
+)
+
+
+def _extract_query_date_range(query: str, today: dt.date) -> tuple[str, str] | None:
+    """Resolve a single explicit calendar period. Leave ambiguous queries unboosted."""
+    matches = _QUERY_DATE_RE.finditer(_nfc(query))
+    match = next(matches, None)
+    if match is None or next(matches, None) is not None:
+        return None
+    try:
+        if numeric := match["numeric"]:
+            parts = re.fullmatch(r"([0-9]{4})([./-])([0-9]{2})(?:\2([0-9]{2}))?", numeric)
+            if not parts or (not parts[4] and parts[2] != "-"):
+                return None
+            year, month = int(parts[1]), int(parts[3])
+            day = int(parts[4]) if parts[4] else None
+        elif match["year"]:
+            year = int(match["year"])
+            month = int(match["month"]) if match["month"] else None
+            day = int(match["day"]) if match["day"] else None
+        else:
+            term = "".join(match["relative"].lower().split())
+            day = None
+            if term in {"올해", "thisyear", "작년", "지난해", "lastyear"}:
+                year = today.year - int(term in {"작년", "지난해", "lastyear"})
+                month = None
+            else:
+                anchor = today.replace(day=1)
+                if term in {"지난달", "저번달", "lastmonth"}:
+                    anchor -= dt.timedelta(days=1)
+                year, month = anchor.year, anchor.month
+        if month is None:
+            return dt.date(year, 1, 1).isoformat(), dt.date(year, 12, 31).isoformat()
+        if day is None:
+            return dt.date(year, month, 1).isoformat(), dt.date(year, month, calendar.monthrange(year, month)[1]).isoformat()
+        date = dt.date(year, month, day).isoformat()
+        return date, date
+    except (ValueError, OverflowError):
+        return None
 
 
 def _nfc(text: str) -> str:
@@ -191,7 +239,8 @@ CREATE TABLE IF NOT EXISTS memories (
     history_body TEXT NOT NULL,
     content_hash TEXT NOT NULL,
     mtime_ns INTEGER NOT NULL,
-    source_chat TEXT
+    source_chat TEXT,
+    occurred_on TEXT
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts_word USING fts5(
@@ -257,6 +306,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS traces_fts_tri USING fts5(
 """
 
 SCHEMA_SQL += _SEARCH_SCHEMA + """
+CREATE INDEX IF NOT EXISTS memories_occurred_on ON memories(occurred_on) WHERE occurred_on IS NOT NULL;
 CREATE TABLE IF NOT EXISTS embedding_cache (
     content_hash TEXT NOT NULL,
     model TEXT NOT NULL,
@@ -1113,8 +1163,8 @@ class EngramIndex:
                          (atlas_stamp,))
             if force_rebuild:
                 old_version = next(_old_cache_rows(old, "SELECT value FROM schema_meta WHERE key='schema_version'"), None)
-                if old_version is not None and old_version[0] == "5":
-                    # The layout changes document IDs, not the vector cache schemas.
+                if old_version is not None and old_version[0] in {"5", "6"}:
+                    # These upgrades change the search schema, not the vector caches.
                     # Preserve every row and its LRU order, just as an in-place upgrade does.
                     vectors = old.execute("SELECT content_hash, model, dim, vec FROM embedding_cache ORDER BY rowid")
                     queries = old.execute("SELECT query_hash, model, dim, vec, last_used "
@@ -1179,8 +1229,8 @@ class EngramIndex:
             """
             INSERT OR REPLACE INTO memories
             (id, rel_path, scope, domain, kind, title, aliases_json, no_embed, summary, updated, review_by,
-             status, superseded_by, source_ref, active_body, history_body, content_hash, mtime_ns, source_chat)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             status, superseded_by, source_ref, active_body, history_body, content_hash, mtime_ns, source_chat, occurred_on)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 d.id,
@@ -1202,6 +1252,7 @@ class EngramIndex:
                 d.content_hash,
                 d.mtime_ns,
                 d.source_chat,
+                d.occurred_on,
             ),
         )
         conn.execute("DELETE FROM memories_fts_word WHERE id = ?", (d.id,))
@@ -1457,7 +1508,8 @@ class EngramIndex:
         overlay: _OverlayRanks | bool = False,
         inline_bodies: bool = False,
     ) -> RecallResult:
-        today = dt.date.today().isoformat()
+        today_date = dt.date.today()
+        today = today_date.isoformat()
         total_memories = conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
         fresh_trace_count = conn.execute("SELECT COUNT(*) FROM traces").fetchone()[0]
 
@@ -1725,10 +1777,19 @@ class EngramIndex:
                             add_signal(("memory", nbr), f"graph_hop{hop}", eff_bonus)
                 frontier = next_frontier
 
+        window = _extract_query_date_range(query, today_date)
         hits: list[RecallHit] = []
         for (stype, item_id), raw_score in scores.items():
             if stype == "memory":
                 row = all_memory_rows[item_id]
+                event = row["occurred_on"]
+                if window and event and item_id not in via_graph_ids:
+                    start, end = window
+                    # Compare at the precision the note actually supplies.
+                    if start[:len(event)] <= event <= end[:len(event)]:
+                        bonus = 0.015 if start == end == event else 0.010
+                        signals[(stype, item_id)]["temporal_match"] = bonus
+                        raw_score += bonus
                 final_score = round(raw_score * memory_multiplier(row), 6)
                 basis = row["active_body"]
                 if include_history and row["history_body"]:
@@ -1743,6 +1804,7 @@ class EngramIndex:
                         kind=row["kind"],
                         status=row["status"],
                         updated=row["updated"],
+                        occurred_on=event,
                         review_by=row["review_by"],
                         source_chat=row["source_chat"],
                         score=final_score,

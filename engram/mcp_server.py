@@ -34,8 +34,9 @@ SERVER_VERSION = "0.1.0"
 
 def _record_dict(record: TraceRecord | RecallHit) -> dict[str, Any]:
     data = asdict(record)
-    if record.source_chat is None:
-        del data["source_chat"]
+    for optional in ("source_chat", "occurred_on"):
+        if data.get(optional) is None:
+            data.pop(optional, None)
     return data
 
 
@@ -367,6 +368,7 @@ class EngramMCPServer:
                     "review_by": memory.review_by,
                     "superseded_by": memory.superseded_by,
                     "source_ref": memory.source_ref,
+                    **({"occurred_on": memory.occurred_on} if memory.occurred_on else {}),
                     **({"source_trace_ids": list(memory.source_trace_ids)} if memory.source_trace_ids else {}),
                     **({"source_chat": memory.source_chat} if memory.source_chat is not None else {}),
                     "links": list(memory.links),

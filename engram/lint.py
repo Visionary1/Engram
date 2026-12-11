@@ -309,6 +309,9 @@ def _lint_generation(vault_path: Path, today: str | None, stale_memory_days: int
                         "Active summary contains raw source/timestamp metadata; move references to body",
                     )
                 )
+        if "occurred_on" in meta and d.occurred_on is None:
+            issues.append(LintIssue("error", "BAD_DATE", d.rel_path,
+                                    "occurred_on must be a valid YYYY-MM or YYYY-MM-DD"))
         if d.updated and not is_valid_date(d.updated):
             issues.append(
                 LintIssue(

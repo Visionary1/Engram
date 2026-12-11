@@ -31,8 +31,9 @@ class KoreanRecallTests(unittest.TestCase):
             for case in split["cases"]:
                 self.assertNotIn(case["query"], questions)
                 questions.add(case["query"])
-                if case["category"] not in {"time", "no_answer"}:
+                if case["category"] != "no_answer":
                     self.assertTrue(case["id_hit"], case)
+                    self.assertTrue(case["top3_evidence"], case)
                     self.assertTrue(case["evidence"], case)
 
     def test_dev_is_default_and_gold_details_are_opt_in(self):

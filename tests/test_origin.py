@@ -175,7 +175,7 @@ class OriginTests(unittest.TestCase):
         self.assertEqual(self.rw.index.sync(force_rebuild=rebuild)["scan_errors"], [])
         self.assertEqual(origins(), expected)
         with contextlib.closing(sqlite3.connect(db_path)) as db:
-            self.assertEqual(db.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone(), ("6",))
+            self.assertEqual(db.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone(), ("7",))
             self.assertEqual(db.execute("SELECT source_chat FROM memories").fetchone(), ("existing-chat",))
             self.assertEqual(db.execute("SELECT source_chat FROM traces").fetchone(), ("edited-chat",))
             self.assertCountEqual(db.execute("SELECT * FROM embedding_cache").fetchall(), memory_rows)

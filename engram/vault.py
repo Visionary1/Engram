@@ -78,6 +78,13 @@ def is_valid_date(value: str | None) -> bool:
         return False
 
 
+def _occurred_on(value: object) -> str | None:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}(?:-[0-9]{2})?", value):
+        return None
+    day = value + "-01" if len(value) == 7 else value
+    return value if is_valid_date(day) else None
+
+
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -232,15 +239,15 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
 
     meta: dict[str, Any] = {}
     current_list_key: str | None = None
-    preceding_source_chat = False
+    preceding_scalar: str | None = None
     for line in lines[1:end_idx]:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if preceding_source_chat and (line[:1].isspace() or ":" not in stripped or re.match(r"^-(?:\s|$)", line)):
-            meta["source_chat"] = _INVALID_CHAT  # A multiline scalar or collection.
+        if preceding_scalar and (line[:1].isspace() or ":" not in stripped or re.match(r"^-(?:\s|$)", line)):
+            meta[preceding_scalar] = _INVALID_CHAT  # A multiline scalar or collection.
             continue
-        preceding_source_chat = False
+        preceding_scalar = None
         if current_list_key is not None and re.match(r"^\s*-(?:\s|$)", line):
             raw_item = re.sub(r"^\s*-\s*", "", line, count=1).rstrip("\r\n")
             if not isinstance(meta.get(current_list_key), list):
@@ -257,10 +264,10 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
             continue
         key, val = stripped.split(":", 1)
         key = _unquote_yaml_scalar(key.strip())
-        if key == "source_chat":
+        if key in {"source_chat", "occurred_on"}:
             raw_value = line.rstrip("\r\n").split(":", 1)[1]
             meta[key] = _source_chat_scalar(raw_value) if key not in meta else _INVALID_CHAT
-            preceding_source_chat = True
+            preceding_scalar = key
             continue
         if key == "source_trace_ids" and key in meta:
             meta[key] = None
@@ -781,6 +788,7 @@ def load_memory(vault_path: Path, path: Path, *, expected_stamp: str | None = No
         mtime_ns=stat.st_mtime_ns,
         aliases=aliases,
         source_trace_ids=source_trace_ids,
+        occurred_on=_occurred_on(meta.get("occurred_on")),
         no_embed=no_embed,
     )
 
