@@ -20,6 +20,7 @@ from .vault import (
     extract_wikilinks,
     is_valid_date,
     normalize_source_chat,
+    is_valid_source_trace_id,
     parse_frontmatter,
     render_atlas,
     safe_read_text,
@@ -331,6 +332,12 @@ def _lint_generation(vault_path: Path, today: str | None, stale_memory_days: int
                 normalize_source_chat(meta["source_chat"])
             except ValueError as exc:
                 issues.append(LintIssue("error", "BAD_FRONTMATTER", d.rel_path, str(exc)))
+        if "source_trace_ids" in meta:
+            ids = meta["source_trace_ids"]
+            if (not isinstance(ids, list) or not all(is_valid_source_trace_id(v) for v in ids)
+                    or len(set(ids)) != len(ids)):
+                issues.append(LintIssue("error", "BAD_FRONTMATTER", d.rel_path,
+                                        "source_trace_ids must be a list of unique, non-empty trace IDs without paths, whitespace or controls"))
         if "aliases" in meta and meta["aliases"] not in (None, ""):
             raw_aliases = meta["aliases"]
             if not isinstance(raw_aliases, list) or any(
@@ -433,6 +440,18 @@ def _lint_generation(vault_path: Path, today: str | None, stale_memory_days: int
                     issues.append(LintIssue("error", "ATLAS_DRIFT", "ATLAS.md", "ATLAS.md is out of sync (run build-atlas)"))
 
     traces, cap_errors = scan_traces_with_errors(vault_path)
+    referenced = [d for d in memories if d.status == "active" and d.source_trace_ids]
+    if referenced:
+        settled, settled_errors = scan_traces_with_errors(vault_path, settled=True)
+        cap_errors = [*cap_errors, *settled_errors]
+        known_ids = {r.trace_id for r in traces}
+        known_ids.update(r.trace_id for r in settled)
+        if not cap_errors:
+            for memory in referenced:
+                for trace_id in memory.source_trace_ids:
+                    if trace_id not in known_ids:
+                        issues.append(LintIssue("error", "BROKEN_SOURCE_TRACE", memory.rel_path,
+                                                f"Unknown source trace ID: {trace_id}"))
     reported_cap_paths: set[str] = set()
     for err in cap_errors:
         reported_cap_paths.add(err.path)

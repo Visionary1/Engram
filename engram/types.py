@@ -95,6 +95,7 @@ class DocRecord:
     aliases: tuple[str, ...] = ()
     no_embed: bool = False
     source_chat: str | None = None
+    source_trace_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

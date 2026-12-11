@@ -17,6 +17,7 @@ from .vault import (
     VaultBoundaryError,
     _file_stamp,
     _scan_paths,
+    is_valid_source_trace_id,
     load_index_file,
     safe_read_text,
     safe_read_text_with_stat,
@@ -366,6 +367,7 @@ class EngramMCPServer:
                     "review_by": memory.review_by,
                     "superseded_by": memory.superseded_by,
                     "source_ref": memory.source_ref,
+                    **({"source_trace_ids": list(memory.source_trace_ids)} if memory.source_trace_ids else {}),
                     **({"source_chat": memory.source_chat} if memory.source_chat is not None else {}),
                     "links": list(memory.links),
                     "has_history": bool(memory.history_body),
@@ -373,6 +375,9 @@ class EngramMCPServer:
                     "scan_errors": [asdict(e) for e in memory_errors],
                 }
             cap, cap_errors = first_match(("traces/fresh",))
+            if cap is None and include_history and not cap_errors and is_valid_source_trace_id(target_id):
+                settled, cap_errors = scan_traces_with_errors(self.vault_path, settled=True)
+                cap = next((r for r in reversed(settled) if r.trace_id == target_id), None)
             if isinstance(cap, TraceRecord):
                 return {"source_type": "trace", **_record_dict(cap),
                         "scan_errors": [asdict(e) for e in (*memory_errors, *cap_errors)]}

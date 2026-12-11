@@ -1,0 +1,110 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+from engram.lint import lint_vault
+from engram.mcp_server import EngramMCPServer
+from engram.types import EmbedConfig
+from engram.vault import init_vault, load_memory, write_atlas
+
+
+class SourceTraceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.vault = Path(tmp.name, "vault")
+        init_vault(self.vault, ["demo"], init_git=False)
+        self.server = EngramMCPServer(self.vault, embed_config=EmbedConfig(enabled=False))
+        self.note = self.vault / "memories/demo/note.md"
+
+    def write_note(self, extra="", name=None):
+        path = name or self.note
+        path.write_text("---\ntitle: Note\nkind: entity\nupdated: 2026-12-01\nsummary: Example\n"
+                        + extra + "---\nExample conclusion.\n", encoding="utf-8")
+
+    def trace(self, path, trace_id, body):
+        path = self.vault / "traces" / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"trace_id": trace_id, "text": body}), encoding="utf-8")
+
+    def codes(self):
+        return {i.code for i in lint_vault(self.vault) if i.severity == "error"}
+
+    def context(self, **args):
+        packet = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                  "params": {"name": "mem_context", "arguments": args}}
+        reply = self.server.handle_message(packet)["result"]
+        self.assertFalse(reply["isError"], reply)
+        return json.loads(reply["content"][0]["text"])
+
+    def test_links_survive_move_without_embedding_or_default_search_changes(self):
+        self.write_note()
+        original = load_memory(self.vault, self.note).content_hash
+        self.assertNotIn("source_trace_ids", self.context(ids=["demo/note"])["items"][0])
+        self.trace("fresh/imported.json", "trc_b", "Nested source evidence")
+        self.trace("settled/year/week/renamed.json", "trc_a", "Retired marker")
+        self.write_note("source_trace_ids:\n  - trc_b\n  - 'trc_a'\n")
+        write_atlas(self.vault)
+        self.assertEqual(self.codes(), set())
+        self.server.index.sync(embed_missing=False)
+        with patch("engram.context.scan_traces_with_errors", side_effect=AssertionError("settled scan")):
+            row = self.context(ids=["demo/note"])["items"][0]
+            self.assertEqual(row["source_trace_ids"], ["trc_b", "trc_a"])
+            self.assertNotIn("Retired marker", str(row))
+            self.assertIn("error", self.context(ids=["trc_a"])["items"][0])
+            self.assertEqual(self.context(ids=["trc_b"], include_history=True)["items"][0]["body"],
+                             "Nested source evidence")
+            self.assertFalse(self.context(query="Retired marker")["hits"])
+        self.assertEqual(load_memory(self.vault, self.note).content_hash, original)
+        (self.vault / "traces/fresh/imported.json").rename(self.vault / "traces/settled/year/imported.json")
+        self.assertEqual(self.codes(), set())
+        self.assertEqual([r["body"] for r in self.context(ids=["trc_a", "trc_b"], include_history=True)["items"]],
+                         ["Retired marker", "Nested source evidence"])
+        self.assertEqual(self.server.read({"id": "trc_b", "include_history": True})["text"], "Nested source evidence")
+        self.server.index.sync(embed_missing=False)
+        self.assertFalse(self.context(query="Retired marker", include_history=True)["hits"])
+        with closing(sqlite3.connect(self.server.index.db_path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM traces").fetchone()[0], 0)
+
+    def test_invalid_and_missing_sources(self):
+        self.trace("fresh/id.json", "trc_b", "An example")
+        for value in ("scalar", "null", "['']", '[" a"]', "[false]", "[123]", "[a/b]", "['a\\b']",
+                      "[a..b]", "[a b]", r'["a\u0000b"]', "[trc_b,trc_b]", "\n  - 0\n", "[a,,b]"):
+            with self.subTest(value=value):
+                self.write_note(f"source_trace_ids: {value}\n")
+                self.assertIn("BAD_FRONTMATTER", self.codes())
+        self.write_note("source_trace_ids: [trc_b, trc_a, trc_b]\n")
+        self.assertEqual(load_memory(self.vault, self.note).source_trace_ids, ("trc_b", "trc_a"))
+        self.write_note("source_trace_ids: [trc_b, trc_missing]\n")
+        write_atlas(self.vault)
+        self.assertEqual(self.codes(), {"BROKEN_SOURCE_TRACE"})
+        self.write_note("status: dormant\nsource_trace_ids: [trc_missing]\n")
+        write_atlas(self.vault)
+        self.assertEqual(self.codes(), set())
+
+    def test_fresh_wins_even_with_history_and_references_stay_within_the_vault(self):
+        self.trace("fresh/first.json", "shared", "Current source")
+        self.trace("settled/year/archive.json", "shared", "Older source")
+        self.assertEqual(self.context(ids=["shared"], include_history=True)["items"][0]["body"], "Current source")
+        other = self.vault.parent / "other"
+        init_vault(other, ["demo"], init_git=False)
+        (other / "traces/settled/remote.json").write_text('{"trace_id":"external","text":"outside"}')
+        self.write_note("source_trace_ids: [external]\n")
+        write_atlas(self.vault)
+        self.assertEqual(self.codes(), {"BROKEN_SOURCE_TRACE"})
+        self.assertIn("error", self.context(ids=["external"], include_history=True)["items"][0])
+
+    def test_blocked_history_does_not_prove_a_reference_is_missing(self):
+        self.write_note("source_trace_ids: [trc_missing]\n")
+        write_atlas(self.vault)
+        blocked = self.vault / "traces/settled/locked"
+        blocked.symlink_to(self.vault / "memories", target_is_directory=True)
+        self.assertIn("INSPECTION_BLOCKED", self.codes())
+        self.assertNotIn("BROKEN_SOURCE_TRACE", self.codes())
+        result = self.context(ids=["trc_missing"], include_history=True)
+        self.assertIn("INSPECTION_BLOCKED", {e["code"] for e in result["scan_errors"]})
+        self.assertIn("error", result["items"][0])

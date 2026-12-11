@@ -77,6 +77,8 @@ From the CLI, use `orient --include-atlas` to read the overview and directory to
 
 Search uses words and three-character sequences (trigrams), accounts for differences in spacing, and can match Korean and English names when a document lists them as aliases. Optional embeddings add a ranking by meaning. Reciprocal rank fusion (RRF) combines the ranks from the result lists. Use `--hops 1` with `recall` to follow a document link one step.
 
+For a new material decision or correction, a canonical note can list its supporting trace IDs in frontmatter, for example `source_trace_ids: [trc_example]`. Replace the example with a real ID. Reading the note by ID returns these references. To read a settled source, pass its ID and `include_history: true` to `mem_context`. When merging conclusions, carry forward only sources that still support the combined claim. Keep the evidence for a retracted claim in its History. Count repeated reports of one source as one piece of evidence.
+
 Use the `workflow` kind for a repeatable procedure, such as a release checklist. To find procedures later, pass `kind: "workflow"` to `mem_context` with a query. In the example below, `source_chat` identifies the conversation where the team agreed on the steps. Give the conversation identifier on one line, up to 200 characters. Use `source_ref` on a canonical note for a file or document citation.
 
 ```sh

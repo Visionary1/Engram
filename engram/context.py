@@ -12,6 +12,8 @@ from .types import VALID_CAPTURE_KINDS, VALID_MEMORY_KINDS, TraceRecord, ScanErr
 from .vault import (
     _file_stamp,
     _scan_paths,
+    is_valid_source_trace_id,
+    scan_traces_with_errors,
     memory_id_from_rel_path,
     load_memory,
     load_index_file,
@@ -93,6 +95,8 @@ class ItemReader:
         self.trace_files: dict[Path, str] | None = None
         self.trace_manifest: dict[str, tuple[str, str]] = {}
         self.loaded: dict[str, TraceRecord | None] = {}
+        self.fresh_complete = True
+        self.settled: dict[str, TraceRecord] | None = None
         self.errors = []
 
     def trace(self, target: str) -> TraceRecord | None:
@@ -101,6 +105,7 @@ class ItemReader:
             # Probe only fresh metadata; unchanged unrelated files never need parsing.
             files, errors = _scan_paths(self.root, self.root / "traces/fresh", ".json", recursive=False)
             self.errors.extend(errors)
+            self.fresh_complete = not errors
             self.trace_files = {p.relative_to(self.root): _file_stamp(st) for p, st in files.items()}
             try:
                 with _connect_ro(self.root, self.server.index.db_path, immutable=True) as conn:
@@ -119,11 +124,18 @@ class ItemReader:
             if rel not in self.loaded:
                 record, error = load_index_file(self.root, rel, expected_stamp=stamp)
                 if error:
+                    self.fresh_complete = False
                     self.errors.append(error)
                 self.loaded[rel] = record if isinstance(record, TraceRecord) else None
             record = self.loaded[rel]
             if record and record.trace_id == target:
                 return record
+        if self.history and is_valid_source_trace_id(target) and self.fresh_complete:
+            if self.settled is None:
+                records, errors = scan_traces_with_errors(self.root, settled=True)
+                self.errors.extend(errors)
+                self.settled = {r.trace_id: r for r in records}
+            return self.settled.get(target)
         return None
 
     def document(self, target: str) -> dict | None:
@@ -154,6 +166,7 @@ class ItemReader:
                 body = (body + "\n\n" + memory.history_body).strip()
             return {"id": memory.id, "source_type": "memory", "title": memory.title, "kind": memory.kind,
                     "domain": memory.domain, "updated": memory.updated, "summary": memory.summary, "body": body,
+                    **({"source_trace_ids": list(memory.source_trace_ids)} if memory.source_trace_ids else {}),
                     **({"source_chat": memory.source_chat} if memory.source_chat is not None else {})}
         return None
 

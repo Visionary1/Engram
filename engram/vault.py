@@ -63,6 +63,11 @@ def normalize_source_chat(value: object) -> str:
     return value
 
 
+def is_valid_source_trace_id(value: object) -> bool:
+    return (isinstance(value, str) and bool(value) and value.isprintable()
+            and not any(c.isspace() for c in value) and not any(part in value for part in ("/", "\\", "..")))
+
+
 def is_valid_date(value: str | None) -> bool:
     if not value or not DATE_RE.match(value):
         return False
@@ -138,8 +143,9 @@ def _unquote_yaml_scalar(val: str) -> str:
     return val
 
 
-def _split_yaml_inline_list(inner: str) -> list[str]:
-    items: list[str] = []
+def _split_yaml_inline_list(inner: str, *, trace_ids: bool = False) -> list[Any]:
+    parse_item = _source_chat_scalar if trace_ids else _unquote_yaml_scalar
+    items = []
     buf: list[str] = []
     in_quote: str | None = None
     at_elem_start = True
@@ -163,8 +169,8 @@ def _split_yaml_inline_list(inner: str) -> list[str]:
             continue
         if ch == ",":
             token = "".join(buf).strip()
-            if token:
-                items.append(_unquote_yaml_scalar(token))
+            if token or trace_ids:
+                items.append(parse_item(token))
             buf = []
             at_elem_start = True
             i += 1
@@ -181,7 +187,7 @@ def _split_yaml_inline_list(inner: str) -> list[str]:
         i += 1
     tail = "".join(buf).strip()
     if tail:
-        items.append(_unquote_yaml_scalar(tail))
+        items.append(parse_item(tail))
     return items
 
 
@@ -236,11 +242,13 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
             continue
         preceding_source_chat = False
         if current_list_key is not None and re.match(r"^\s*-(?:\s|$)", line):
-            raw_item = _strip_yaml_comment(re.sub(r"^\s*-\s*", "", line, count=1))
+            raw_item = re.sub(r"^\s*-\s*", "", line, count=1).rstrip("\r\n")
             if not isinstance(meta.get(current_list_key), list):
                 meta[current_list_key] = []
-            if raw_item:
-                meta[current_list_key].append(_unquote_yaml_scalar(raw_item))
+            if current_list_key == "source_trace_ids":
+                meta[current_list_key].append(_source_chat_scalar(raw_item))
+            elif value := _strip_yaml_comment(raw_item):
+                meta[current_list_key].append(_unquote_yaml_scalar(value))
             else:
                 meta[current_list_key].append("")
             continue
@@ -253,6 +261,9 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
             raw_value = line.rstrip("\r\n").split(":", 1)[1]
             meta[key] = _source_chat_scalar(raw_value) if key not in meta else _INVALID_CHAT
             preceding_source_chat = True
+            continue
+        if key == "source_trace_ids" and key in meta:
+            meta[key] = None
             continue
         val = _strip_yaml_comment(val)
         if key == "no_embed":
@@ -273,7 +284,7 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
             meta[key] = _unquote_yaml_scalar(val)
         elif val.startswith("[") and val.endswith("]"):
             inner = val[1:-1].strip()
-            meta[key] = _split_yaml_inline_list(inner) if inner else []
+            meta[key] = _split_yaml_inline_list(inner, trace_ids=key == "source_trace_ids") if inner else []
         elif val.lower() in {"null", "none", "\x7e"}:
             meta[key] = None
         else:
@@ -732,6 +743,10 @@ def load_memory(vault_path: Path, path: Path, *, expected_stamp: str | None = No
             source_chat = normalize_source_chat(meta["source_chat"])
         except ValueError:
             pass  # Lint reports invalid optional metadata. Keep the document readable.
+    raw_ids = meta.get("source_trace_ids")
+    source_trace_ids = ()
+    if isinstance(raw_ids, list):
+        source_trace_ids = tuple(dict.fromkeys(v for v in raw_ids if is_valid_source_trace_id(v)))
     raw_aliases = meta.get("aliases")
     if isinstance(raw_aliases, list):
         aliases = tuple(
@@ -765,6 +780,7 @@ def load_memory(vault_path: Path, path: Path, *, expected_stamp: str | None = No
         content_hash=sha256_text(embed_basis),
         mtime_ns=stat.st_mtime_ns,
         aliases=aliases,
+        source_trace_ids=source_trace_ids,
         no_embed=no_embed,
     )
 
@@ -919,7 +935,7 @@ def load_trace(vault_path: Path, path: Path, *, expected_stamp: str | None = Non
 def load_index_file(
     vault_path: Path, rel: str, *, expected_stamp: str | None = None,
 ) -> tuple[DocRecord | TraceRecord | None, ScanError | None]:
-    capture = rel.startswith("traces/fresh/")
+    capture = rel.startswith(("traces/fresh/", "traces/settled/"))
     try:
         path = vault_path / rel
         loader = load_trace if capture else load_memory
@@ -933,8 +949,9 @@ def load_index_file(
         return None, ScanError(path=rel, detail=detail, code="BAD_TRACE" if capture else "BAD_MEMORY")
 
 
-def scan_traces_with_errors(vault_path: Path) -> tuple[list[TraceRecord], list[ScanError]]:
-    paths, errors = _scan_paths(vault_path, vault_path / "traces/fresh", ".json", recursive=False)
+def scan_traces_with_errors(vault_path: Path, *, settled: bool = False) -> tuple[list[TraceRecord], list[ScanError]]:
+    directory = vault_path / ("traces/settled" if settled else "traces/fresh")
+    paths, errors = _scan_paths(vault_path, directory, ".json", recursive=settled)
     records: list[TraceRecord] = []
     for path in paths:
         record, error = load_index_file(vault_path, path.relative_to(vault_path).as_posix())
