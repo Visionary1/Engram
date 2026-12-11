@@ -125,6 +125,8 @@ def _strip_yaml_comment(raw: str) -> str:
                     in_quote = None
                 i += 1
                 continue
+            if ch == "#" and text[i - 1].isspace():
+                return text[:i].strip()
             if ch == "]":
                 return text[: i + 1]
             if ch == ",":
@@ -150,8 +152,8 @@ def _unquote_yaml_scalar(val: str) -> str:
     return val
 
 
-def _split_yaml_inline_list(inner: str, *, trace_ids: bool = False) -> list[Any]:
-    parse_item = _source_chat_scalar if trace_ids else _unquote_yaml_scalar
+def _split_yaml_inline_list(inner: str, *, trace_ids: bool = False) -> Any:
+    parse_item = (lambda token: _source_chat_scalar(token, allow_comment=False)) if trace_ids else _unquote_yaml_scalar
     items = []
     buf: list[str] = []
     in_quote: str | None = None
@@ -176,8 +178,10 @@ def _split_yaml_inline_list(inner: str, *, trace_ids: bool = False) -> list[Any]
             continue
         if ch == ",":
             token = "".join(buf).strip()
-            if token or trace_ids:
+            if token:
                 items.append(parse_item(token))
+            elif trace_ids:
+                items.append(_INVALID_CHAT)
             buf = []
             at_elem_start = True
             i += 1
@@ -192,22 +196,30 @@ def _split_yaml_inline_list(inner: str, *, trace_ids: bool = False) -> list[Any]
             at_elem_start = False
         buf.append(ch)
         i += 1
+    if trace_ids and in_quote is not None:
+        return _INVALID_CHAT
     tail = "".join(buf).strip()
     if tail:
         items.append(parse_item(tail))
     return items
 
 
-def _source_chat_scalar(raw: str) -> object:
+def _source_chat_scalar(raw: str, *, allow_comment: bool = True) -> object:
     # Read this typed field before the generic frontmatter parser strips controls
     # and coerces plain scalars. Quoting preserves numeric conversation IDs.
-    value = _strip_yaml_comment(raw)
+    value = _strip_yaml_comment(raw) if allow_comment else raw.strip(" \t")
     if value.startswith(('"', "'")):
-        # Only whitespace and a separated YAML comment may follow the closing quote.
-        suffix = raw.strip(" \t")[len(value):]
-        if not re.fullmatch(r"(?:[ \t]+#.*)?", suffix) or _has_chat_controls(value):
-            return _INVALID_CHAT
-    elif _has_chat_controls(raw):
+        if not allow_comment:
+            if _has_chat_controls(value):
+                return _INVALID_CHAT
+        else:
+            # Only whitespace and a separated YAML comment may follow the closing quote.
+            suffix = raw.strip(" \t")[len(value):]
+            if (not re.fullmatch(r"(?:[ \t]+#.*)?", suffix)
+                    or _has_chat_controls(value)
+                    or _has_chat_controls(suffix.replace("\t", ""))):
+                return _INVALID_CHAT
+    elif _has_chat_controls(value) or _has_chat_controls(raw.replace("\t", "")):
         return _INVALID_CHAT
     if value.lower() in {"", "null", "none", "\x7e"}:
         return None
@@ -281,10 +293,12 @@ def parse_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
         if key == "source_trace_ids":
             typed_field = key
             source_list_indent = None
-            value = _strip_yaml_comment(val)
-            tail = val.strip()[len(value):]
-            if key in meta or (value and not re.fullmatch(r"(?:[ \t]+#.*)?", tail)):
-                meta[key] = None
+            raw_value = line.rstrip("\r\n").split(":", 1)[1]
+            value = _strip_yaml_comment(raw_value)
+            tail = raw_value.strip(" \t")[len(value):]
+            if (key in meta or _has_chat_controls(raw_value.replace("\t", ""))
+                    or (value and not re.fullmatch(r"(?:[ \t]+#.*)?", tail))):
+                meta[key] = _INVALID_CHAT
                 continue
             val = value
         else:
@@ -768,8 +782,8 @@ def load_memory(vault_path: Path, path: Path, *, expected_stamp: str | None = No
             pass  # Lint reports invalid optional metadata. Keep the document readable.
     raw_ids = meta.get("source_trace_ids")
     source_trace_ids = ()
-    if isinstance(raw_ids, list):
-        source_trace_ids = tuple(dict.fromkeys(v for v in raw_ids if is_valid_source_trace_id(v)))
+    if isinstance(raw_ids, list) and all(is_valid_source_trace_id(v) for v in raw_ids):
+        source_trace_ids = tuple(dict.fromkeys(raw_ids))
     raw_aliases = meta.get("aliases")
     if isinstance(raw_aliases, list):
         aliases = tuple(

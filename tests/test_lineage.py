@@ -92,6 +92,7 @@ class SourceTraceTests(unittest.TestCase):
         self.trace("fresh/first.json", "shared", "Current source")
         self.trace("settled/year/archive.json", "shared", "Older source")
         self.assertEqual(self.context(ids=["shared"], include_history=True)["items"][0]["body"], "Current source")
+        self.assertEqual(self.server.read({"id": "shared", "include_history": True})["text"], "Current source")
         other = self.vault.parent / "other"
         init_vault(other, ["demo"], init_git=False)
         (other / "traces/settled/remote.json").write_text('{"trace_id":"external","text":"outside"}')
@@ -129,15 +130,38 @@ class SourceTraceTests(unittest.TestCase):
 
     def test_invalid_yaml_cannot_authorize_a_truncated_trace_id(self):
         self.trace("fresh/import.json", "sample", "A source")
+        self.trace("fresh/other.json", "other", "Another source")
+        self.trace("fresh/hash.json", "#b", "Hash source")
         for value in ("[sample] junk", "[sample]#junk", "[sample]\n   junk", "\n  - sample\n    rest",
-                      "\n  - sample\n    - unrelated", "\n  - sample\n    rest\n  - other"):
+                      "\n  - sample\n    - unrelated", "\n  - sample\n    rest\n  - other",
+                      "[sample # comment, other]", '["sample" # comment, other]',
+                      '[sample, "other]', "[sample, 'other]",
+                      '[sample, "other" junk]', '[sample, "other"#junk]', "[sample, [other]",
+                      "[sample,,other]", "[,sample]",
+                      '\n  - sample\n  - "other', '\n  - sample\n  - "other" junk',
+                      '\n  - "sample" # ok\x00bad',
+                      "[sample]\x0b", "[sample] # ok\x00bad"):
             with self.subTest(value=value):
                 self.write_note(f"source_trace_ids: {value}\n")
                 write_atlas(self.vault)
                 self.assertEqual(self.codes(), {"BAD_FRONTMATTER"})
                 self.assertNotIn("source_trace_ids", self.context(ids=["demo/note"])["items"][0])
-        self.write_note("source_trace_ids: [sample]  # published source\n")
-        self.assertEqual(self.codes(), set())
+        for valid, expected in (("[sample]  # published source", ["sample"]),
+                                ("[sample]\t# published", ["sample"]),
+                                ("\t[sample]", ["sample"]),
+                                ("[sample]\t", ["sample"]),
+                                ("[sample,\tother]", ["sample", "other"]),
+                                ("[sample,#b]", ["sample", "#b"]),
+                                ("\t\n  - sample", ["sample"]),
+                                ("\n  - sample\t# published", ["sample"]),
+                                ("\n  - sample\t", ["sample"]),
+                                ("\n  - sample # ok\tcomment", ["sample"]),
+                                ("# ok\tcomment\n  - sample", ["sample"])):
+            with self.subTest(valid=valid):
+                self.write_note(f"source_trace_ids: {valid}\n")
+                write_atlas(self.vault)
+                self.assertEqual(self.codes(), set())
+                self.assertEqual(self.context(ids=["demo/note"])["items"][0]["source_trace_ids"], expected)
 
     def test_incomplete_settled_scan_withholds_both_partial_hits_and_missing_claims(self):
         self.trace("settled/first.json", "shared", "Partial evidence")

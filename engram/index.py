@@ -47,16 +47,19 @@ _QUERY_DATE_RE = re.compile(
     r"(?P<numeric>[0-9]{4}[-./][0-9]+(?:[-./][0-9]+)?)(?![A-Za-z0-9_]|[./-][0-9])"
     r"|(?P<year>[0-9]{4})\s*년(?:\s*(?P<month>[0-9]+)\s*월(?:\s*(?P<day>[0-9]+)\s*일)?)?"
     r"|(?P<relative>지난\s*달|저번\s*달|이번\s*달|작년|지난해|올해|(?:last|this)\s+(?:month|year)\b)"
-    r"|(?P<fragment>[0-9]{1,2}\s*[월일]))",
+    r"|(?P<fragment>[0-9]{1,2}\s*[월일]|내년|재작년|지지난\s*달"
+    r"|다음\s*[해달](?=(?:에는|에도|에서|으로|에|엔|의|은|는|을|를|이|가|과|와|만|도|로|부터|까지)?(?!\w))"
+    r"|next\s+(?:month|year)\b))",
     re.IGNORECASE,
 )
 _DATE_SUFFIX = re.compile(r"(?:에는|에도|에서|으로|에|엔|의|은|는|을|를|이|가|과|와|만|도|로)?(?!\w)")
-_RANGE_PREFIX = re.compile(r"(?:\b(?:from|through|since|before|after|until|between|to|vs\.?|versus)|"
+_RANGE_PREFIX = re.compile(r"(?:\b(?:from|through|since|before|after|until|between|to|than|vs\.?|versus)|"
                            r"\.\.|[<>]=?|[\x7e\u2013\u2014])\s*$", re.IGNORECASE)
-_RANGE_SUFFIX = re.compile(r"\s*(?:\.\.|[\x7e\u2013\u2014<>]|-(?=\s|[0-9]|$)|"
+_RANGE_SUFFIX = re.compile(r"\s*(?:\.\.|[\x7e\u2013\u2014<>]|-(?=\s|[0-9]|$)|\+(?!\w)|"
                            r"부터|까지|이전|이후|이래|보다|대비|비해|비교|미만|초과|이상|이하|"
+                           r"전후(?:에는|에도|에서|에|의|로|부터|까지|는|은|를|가|만|도|해서|하여|해|한)?(?!\w)|"
                            r"(?:전|후)(?:에|의|로|부터|까지)?(?!\w)|"
-                           r"(?:onwards?|forward|and\s+(?:earlier|later)|to|through|until|versus|vs)\b)",
+                           r"(?:onwards?|forward|(?:and|or)\s+(?:earlier|later)|to|through|until|versus|vs)\b)",
                            re.IGNORECASE)
 
 
@@ -1181,9 +1184,9 @@ class EngramIndex:
                 if old_version is not None and old_version[0] in {"5", "6"}:
                     # These upgrades change the search schema, not the vector caches.
                     # Preserve every row and its LRU order, just as an in-place upgrade does.
-                    vectors = old.execute("SELECT content_hash, model, dim, vec FROM embedding_cache ORDER BY rowid")
-                    queries = old.execute("SELECT query_hash, model, dim, vec, last_used "
-                                          "FROM query_embedding_cache ORDER BY rowid")
+                    vectors = _old_cache_rows(old, "SELECT content_hash, model, dim, vec FROM embedding_cache ORDER BY rowid")
+                    queries = _old_cache_rows(old, "SELECT query_hash, model, dim, vec, last_used "
+                                                   "FROM query_embedding_cache ORDER BY rowid")
                 else:
                     hashes = {row[0] for row in conn.execute(
                         "SELECT content_hash FROM memories WHERE no_embed=0 UNION SELECT content_hash FROM traces"

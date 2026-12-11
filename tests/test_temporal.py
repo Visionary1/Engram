@@ -44,13 +44,27 @@ class QueryPeriodTests(unittest.TestCase):
             "지난달보다 이번 달", "올해를 작년과 비교", "지난달에 비해", "2024년 이전", "2024-03 이후",
             "지난달부터", "지난해까지", "since LAST month", "after 2024/03/01",
             "until this year", "last month and earlier", "this year onwards",
+            "older than last month", "earlier than 2024-03", "later than 2024-03-11",
+            "last month or earlier", "last month or later", "2024-03+",
+            "2024년 3월 전후 정책", "2024-03 전후해서", "2024-03 전후는",
+            "2024-03 전후에는", "2024-03 전후에도", "2024-03 전후에서",
+            "올해와 내년 정책", "올해와 내년초", "올해와 내년보다", "작년과 재작년보다",
+            "지난달과 지지난달",
+            "this year and next year",
         ]
         for query in queries:
             with self.subTest(query=query):
                 self.assertIsNone(_extract_query_date_range(query, today))
-        for form in ("지난달을", "지난달의", "2024-02에는", "지난달에도"):
+        for form, expected in (("지난달을", ("2024-02-01", "2024-02-29")),
+                               ("지난달의", ("2024-02-01", "2024-02-29")),
+                               ("2024-02에는", ("2024-02-01", "2024-02-29")),
+                               ("지난달에도", ("2024-02-01", "2024-02-29")),
+                               ("2024년 다음 해결책", ("2024-01-01", "2024-12-31")),
+                               ("올해 다음 해외 출장", ("2024-01-01", "2024-12-31")),
+                               ("올해 다음 달성 목표", ("2024-01-01", "2024-12-31")),
+                               ("지난달 다음 달리기 기록", ("2024-02-01", "2024-02-29"))):
             with self.subTest(form=form):
-                self.assertEqual(_extract_query_date_range(form, today), ("2024-02-01", "2024-02-29"))
+                self.assertEqual(_extract_query_date_range(form, today), expected)
 
 
 class TemporalMemoryTests(unittest.TestCase):
@@ -148,3 +162,18 @@ class TemporalMemoryTests(unittest.TestCase):
                     self.assertEqual(conn.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone(), ("7",))
                     for table, expected in zip(("embedding_cache", "query_embedding_cache"), caches):
                         self.assertEqual(conn.execute(f"SELECT * FROM {table}").fetchall(), expected)
+
+    def test_v5_rebuild_without_query_embedding_cache_preserves_embedding_cache(self):
+        self.note("a", "occurred_on: 2028-03\n")
+        self.rw.index.sync()
+        db = self.rw.index.db_path
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("DROP TABLE query_embedding_cache")
+            conn.execute("UPDATE schema_meta SET value='5' WHERE key='schema_version'")
+            conn.execute("INSERT OR REPLACE INTO embedding_cache VALUES ('v5hash', 'example', 1, X'0000803F')")
+            expected = conn.execute("SELECT * FROM embedding_cache").fetchall()
+        self.rw.index.sync(force_rebuild=True)
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone(), ("7",))
+            self.assertEqual(conn.execute("SELECT * FROM embedding_cache").fetchall(), expected)
+            self.assertEqual(conn.execute("SELECT * FROM query_embedding_cache").fetchall(), [])
