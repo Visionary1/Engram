@@ -481,6 +481,23 @@ def _connect(vault_path: Path, db_path: Path):
             conn.close()
 
 
+@contextlib.contextmanager
+def _embedding_cache_writer(vault_path: Path, db_path: Path):
+    # Only sync may create an index or migrate its derived tables.
+    with _database_target(vault_path, db_path) as (_, entries):
+        if entries[""] is None:
+            yield None
+            return
+        with contextlib.closing(sqlite3.connect(db_path.as_uri() + "?mode=rw", uri=True, timeout=15)) as conn, conn:
+            conn.execute("BEGIN")
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_meta'").fetchone():
+                version = conn.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
+                if version and version[0] == SCHEMA_VERSION:
+                    yield conn
+                    return
+            yield None
+
+
 def _check_readonly_rebuild_source(expected: os.stat_result, entries) -> None:
     if any(entries[suffix] is not None for suffix in ("-wal", "-shm", "-journal")):
         raise sqlite3.OperationalError("Cannot replace a read-only index with journal sidecars")
@@ -1229,7 +1246,10 @@ class EngramIndex:
             model = self.embed_config.model
             dim = self.embed_config.dim
             with (vault_generation_lock(self.vault_path), _vault_lock(self.vault_path, ".sync.lock"),
-                  _connect(self.vault_path, self.db_path) as conn):
+                  _embedding_cache_writer(self.vault_path, self.db_path) as conn):
+                if conn is None:
+                    info.update(embedded_now=0, embed_error=embed_error)
+                    return info
                 # A rebuild or an unpublished file edit can retire an owner during the network call.
                 files, errors = scan_index_files(self.vault_path)
                 changes = _index_changes(self.vault_path, _manifest(conn), files, errors)

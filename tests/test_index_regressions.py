@@ -117,6 +117,42 @@ class IndexRegressionTests(unittest.TestCase):
         self.assertEqual(actual, expected)
         self.assertEqual(info["embedded_now"], len(expected))
 
+    def test_embedding_writeback_leaves_a_removed_index_absent(self):
+        idx = EngramIndex(self.vault, EmbedConfig(model="test", dim=2))
+        def remove_index(texts, **kwargs):
+            self.db.unlink()
+            return [array.array("f", [1, 0]) for _ in texts]
+
+        with patch.object(idx.embedder, "embed_batch", side_effect=remove_index):
+            info = idx.sync(embed_missing=True)
+        self.assertFalse(self.db.exists())
+        self.assertEqual(info["embedded_now"], 0)
+
+    def test_embedding_writeback_leaves_replacement_older_schema_untouched(self):
+        idx = EngramIndex(self.vault, EmbedConfig(model="test", dim=2))
+        replacement = self.db.with_suffix(".old")
+        expected = []
+        def replace_index(texts, **kwargs):
+            with contextlib.closing(sqlite3.connect(self.db)) as current, contextlib.closing(
+                sqlite3.connect(replacement)
+            ) as older:
+                current.backup(older)
+                older.execute("DROP INDEX memories_occurred_on")
+                older.execute("ALTER TABLE memories DROP COLUMN occurred_on")
+                older.execute("UPDATE schema_meta SET value='6' WHERE key='schema_version'")
+                older.execute("INSERT INTO embedding_cache VALUES ('kept','test',2,x'0102')")
+                older.execute("INSERT INTO query_embedding_cache VALUES (x'11','test',2,x'0304',7)")
+                older.commit()
+            replacement.replace(self.db)
+            expected.append(self.db.read_bytes())
+            self.memory.write_bytes(b"\xff")
+            return [array.array("f", [1, 0]) for _ in texts]
+
+        with patch.object(idx.embedder, "embed_batch", side_effect=replace_index):
+            info = idx.sync(embed_missing=True)
+        self.assertEqual(self.db.read_bytes(), expected[0])
+        self.assertEqual(info["embedded_now"], 0)
+
     def files(self):
         return {
             path.name: (path.stat().st_mtime_ns, path.read_bytes())
