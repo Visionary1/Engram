@@ -76,6 +76,35 @@ class CacheTests(unittest.TestCase):
             with contextlib.closing(sqlite3.connect(self.idx.db_path)) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM query_embedding_cache").fetchone()[0], 1)
 
+    def test_recall_when_query_embedding_outlives_the_index(self):
+        for replacement in ("missing", "v6"):
+            with self.subTest(replacement=replacement):
+                self.idx.sync()
+                db_path = self.idx.db_path
+                expected = {}
+                def replace_during_embedding(query):
+                    if replacement == "missing":
+                        db_path.unlink()
+                    else:
+                        older = db_path.with_suffix(".old")
+                        shutil.copyfile(db_path, older)
+                        with contextlib.closing(sqlite3.connect(older)) as db, db:
+                            db.execute("DROP INDEX memories_occurred_on")
+                            db.execute("ALTER TABLE memories DROP COLUMN occurred_on")
+                            db.execute("UPDATE schema_meta SET value='6' WHERE key='schema_version'")
+                            db.execute("INSERT INTO query_embedding_cache VALUES (x'11','fixture',2,x'1234',5)")
+                        older.replace(db_path)
+                    expected.update(self.disk_state())
+                    return self.vector
+
+                idx = EngramIndex(self.vault, self.config)
+                with patch.object(idx.embedder, "embed", side_effect=replace_during_embedding) as embed:
+                    result = idx.recall("green prism")
+                embed.assert_called_once()
+                self.assertEqual([hit.id for hit in result.hits], ["life/item"])
+                self.assertEqual(result.scan_errors, ())
+                self.assertEqual(self.disk_state(), expected)
+
     def test_query_model_dim_and_invalid_disk_entry(self):
         with patch.object(GeminiEmbedder, "embed", return_value=self.vector) as embed:
             self.idx._query_vector("query", persist=True)

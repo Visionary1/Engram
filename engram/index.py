@@ -481,6 +481,13 @@ def _connect(vault_path: Path, db_path: Path):
             conn.close()
 
 
+def _has_current_schema(conn: sqlite3.Connection) -> bool:
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_meta'").fetchone():
+        return False
+    version = conn.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
+    return version is not None and version[0] == SCHEMA_VERSION
+
+
 @contextlib.contextmanager
 def _embedding_cache_writer(vault_path: Path, db_path: Path):
     # Only sync may create an index or migrate its derived tables.
@@ -490,12 +497,7 @@ def _embedding_cache_writer(vault_path: Path, db_path: Path):
             return
         with contextlib.closing(sqlite3.connect(db_path.as_uri() + "?mode=rw", uri=True, timeout=15)) as conn, conn:
             conn.execute("BEGIN")
-            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_meta'").fetchone():
-                version = conn.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
-                if version and version[0] == SCHEMA_VERSION:
-                    yield conn
-                    return
-            yield None
+            yield conn if _has_current_schema(conn) else None
 
 
 def _check_readonly_rebuild_source(expected: os.stat_result, entries) -> None:
@@ -1431,9 +1433,9 @@ class EngramIndex:
     def _persist_query_vector(self, key: tuple[bytes, str, int], vector: array.array) -> None:
         # A concurrent rebuild may replace the index during the network call.
         with (vault_generation_lock(self.vault_path), _vault_lock(self.vault_path, ".sync.lock"),
-              _database_target(self.vault_path, self.db_path),
-              contextlib.closing(sqlite3.connect(self.db_path.as_uri() + "?mode=rw", uri=True)) as conn,
-              conn):
+              _embedding_cache_writer(self.vault_path, self.db_path) as conn):
+            if conn is None:
+                return
             conn.execute(
                 """INSERT INTO query_embedding_cache (query_hash, model, dim, vec, last_used)
                    VALUES (?, ?, ?, ?, (SELECT coalesce(max(last_used), 0) + 1 FROM query_embedding_cache))
@@ -1958,10 +1960,16 @@ class EngramIndex:
             except (OSError, sqlite3.Error):
                 pass  # Missing, partial or unusable index: current canonical files win.
         elif not scan_errors:
-            with (vault_generation_lock(self.vault_path),
-                  _connect_ro(self.vault_path, self.db_path, immutable=False) as conn):
-                vectors = self._load_vec_map_from_conn(conn) if q_vec is not None else {}
-                return search(conn, vec_map=vectors)
+            # The generation synchronized before embedding can be gone or replaced.
+            try:
+                with (vault_generation_lock(self.vault_path),
+                      _connect_ro(self.vault_path, self.db_path, immutable=False) as conn):
+                    conn.execute("BEGIN")
+                    if _has_current_schema(conn):
+                        vectors = self._load_vec_map_from_conn(conn) if q_vec is not None else {}
+                        return search(conn, vec_map=vectors)
+            except FileNotFoundError:
+                pass  # Read the current vault files below.
 
         vectors = self._load_vec_map_ro() if q_vec is not None else {}
         with self._in_memory_snapshot() as (conn, current_errors):
