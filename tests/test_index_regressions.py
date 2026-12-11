@@ -36,6 +36,31 @@ class IndexRegressionTests(unittest.TestCase):
         self.index_dir = self.vault / ".index"
         self.db = self.idx.db_path
 
+    def test_graph_ties_are_stable_across_hash_seeds(self):
+        self.memory.write_text("---\ntitle: Lantern\nupdated: 2030-01-01\n---\n"
+                               + " ".join(f"[[life/near{i}]]" for i in range(8)))
+        for i in range(8):
+            for name, body in ((f"near{i}", f"[[life/far{i}]]"), (f"far{i}", "Stone")):
+                self.memory.with_name(name + ".md").write_text(
+                    f"---\ntitle: {name}\nupdated: 2030-01-01\n---\n{body}")
+        self.idx.sync()
+        for hops in (1, 2):
+            results = []
+            for seed in ("1", "2", "3"):
+                output = subprocess.check_output(
+                    [sys.executable, "-B", "-m", "engram", "--vault", str(self.vault), "--mode", "ro",
+                     "--no-embed", "recall", "lantern", "--hops", str(hops), "--limit", "12"],
+                    cwd=Path(__file__).resolve().parents[1], env={**os.environ, "PYTHONHASHSEED": seed})
+                results.append([(row["id"], row["score"]) for row in json.loads(output)["hits"]])
+            with self.subTest(hops=hops):
+                self.assertEqual(results[0], results[1])
+                self.assertEqual(results[1], results[2])
+                ids = [key for key, _ in results[0]]
+                expected = ["life/note", *(f"life/near{i}" for i in range(8))]
+                if hops == 2:
+                    expected.extend(f"life/far{i}" for i in range(3))
+                self.assertEqual(ids, expected)
+
     def files(self):
         return {
             path.name: (path.stat().st_mtime_ns, path.read_bytes())

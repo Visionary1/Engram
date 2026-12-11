@@ -1743,7 +1743,7 @@ class EngramIndex:
                     sim = dot_product(q_vec, v)
                     if sim >= 0.25:
                         sem_ranked.append((sim, ("trace", cap_id)))
-            sem_ranked.sort(key=lambda item: item[0], reverse=True)
+            sem_ranked.sort(key=lambda item: (-item[0], item[1]))
             for rank, (sim, key) in enumerate(sem_ranked[:40], start=1):
                 add_signal(key, "semantic", 1.35 / (RRF_K + rank))
                 signals[key]["cosine"] = round(sim, 4)
@@ -1761,8 +1761,7 @@ class EngramIndex:
                 for (stype, item_id), sc in scores.items()
                 if stype == "memory"
             ),
-            key=lambda kv: kv[1],
-            reverse=True,
+            key=lambda kv: (-kv[1], kv[0]),
         )
         seed_memories = [item_id for item_id, _ in direct_memory_scores[:5]]
         min_seed_score = direct_memory_scores[min(4, len(direct_memory_scores) - 1)][1] if direct_memory_scores else 0.0
@@ -1776,8 +1775,8 @@ class EngramIndex:
                 next_frontier: set[str] = set()
                 raw_bonus = (0.35 / hop) / (RRF_K + 5)
                 pure_graph_cap = min(seed_cap, min_seed_score * (0.85 / hop))
-                for src in frontier:
-                    for nbr in adj.get(src, ()):
+                for src in sorted(frontier):
+                    for nbr in sorted(adj.get(src, ())):
                         if nbr in visited:
                             continue
                         if nbr not in memory_rows:
@@ -1855,6 +1854,8 @@ class EngramIndex:
                     )
                 )
 
+        # Establish the last tie-break first, preserving descending score and date.
+        hits.sort(key=lambda h: (h.id, h.source_type))
         hits.sort(key=lambda h: (h.score, h.updated), reverse=True)
         bodies = []
         if inline_bodies:
