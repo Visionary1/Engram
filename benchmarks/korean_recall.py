@@ -1,0 +1,151 @@
+"""Offline Korean recall benchmark. Run from a checkout with Python 3.11 or newer."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import math
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+REFERENCE_DATE = dt.date(2033, 4, 17)
+
+
+def build_vault(vault, fixture):
+    domain = fixture["domain"]
+    cli = [sys.executable, "-B", "-m", "engram", "--vault", str(vault), "--no-embed"]
+    subprocess.run([*cli, "init", "--domains", domain, "--no-git"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    timeline = fixture["timeline"]
+    topic = timeline["topic"]
+    notes = list(fixture["notes"])
+    for i, (value, date) in enumerate(zip(timeline["values"], timeline["dates"], strict=True)):
+        # An old policy was edited today. File edit order is deliberately independent of enactment.
+        notes.append({"slug": f"period-{i}", "title": topic, "body": f"{topic} 표식은 {value}이다.",
+                      "occurred_on": date, "updated": (REFERENCE_DATE - dt.timedelta(days=i)).isoformat()})
+    for note in notes:
+        folder = "dormant" if note.get("dormant") else "memories"
+        path = vault / folder / domain / (note["slug"] + ".md")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fields = {"title": note["title"], "kind": "entity", "summary": note["title"],
+                  "updated": note.get("updated", "2033-04-01")}
+        for key in ("aliases", "occurred_on", "superseded_by"):
+            if key in note:
+                fields[key] = note[key]
+        header = "\n".join(f"{key}: {json.dumps(val, ensure_ascii=False)}" for key, val in fields.items())
+        body = note.get("padding", "") * 650 + note["body"]
+        path.write_text(f"---\n{header}\n---\n{body}\n", encoding="utf-8")
+    for command in ("build-atlas", "reindex"):
+        subprocess.run([*cli, command], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+
+
+def serve(vault):
+    # Freeze only the benchmark subprocess clock. The normal CLI owns the stdio transport.
+    sys.path.insert(0, str(ROOT))
+    from engram.cli import main
+
+    class ReferenceDate(dt.date):
+        @classmethod
+        def today(cls):
+            return cls.fromisoformat(REFERENCE_DATE.isoformat())
+
+    with patch.object(dt, "date", ReferenceDate):
+        return main(["--vault", str(vault), "--mode", "ro", "--no-embed", "mcp"])
+
+
+def request(proc, method, params):
+    msg = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    start = time.perf_counter_ns()
+    proc.stdin.write(json.dumps(msg, ensure_ascii=False).encode() + b"\n")
+    proc.stdin.flush()
+    raw = proc.stdout.readline()
+    elapsed = (time.perf_counter_ns() - start) / 1_000_000
+    reply = json.loads(raw)
+    if reply.get("id") != 1 or "error" in reply or reply["result"].get("isError"):
+        raise RuntimeError(reply)
+    return reply["result"], elapsed, len(raw)
+
+
+def score(domain, case, hits):
+    category, query, slug, evidence, *obsolete = case
+    top = hits[:3]
+    gold = f"{domain}/{slug}" if slug else None
+    texts = [(row.get("body", ""), row.get("snippet", "")) for row in top]
+    matched = [parts for row, parts in zip(top, texts) if row["id"] == gold]
+    supported = any(evidence in part for parts in matched for part in parts) if evidence else False
+    obsolete_seen = any(old in part for old in obsolete for parts in texts for part in parts)
+    return {"category": category, "query": query, "gold_id": gold, "gold_evidence": evidence,
+            "top3": [row["id"] for row in top], "id_hit": bool(matched), "evidence": supported,
+            "superseded_only": obsolete_seen and not supported, "false_positive": gold is None and bool(hits)}
+
+
+def quality(rows):
+    answerable = [row for row in rows if row["gold_id"]]
+    def rate(population, key):
+        return sum(row[key] for row in population) / len(population) if population else None
+    return {"top3_id_recall": rate(answerable, "id_hit"), "evidence_included_rate": rate(answerable, "evidence"),
+            "evidence_given_hit": rate([row for row in answerable if row["id_hit"]], "evidence"),
+            "superseded_only_rate": rate([row for row in rows if row["category"] == "correction"], "superseded_only"),
+            "no_answer_fp_rate": rate([row for row in rows if not row["gold_id"]], "false_positive")}
+
+
+def evaluate(vault, fixture, repeats):
+    build_vault(vault, fixture)
+    timings, sizes, rows = [], [], []
+    with subprocess.Popen([sys.executable, "-B", __file__, "--serve", str(vault)], cwd=ROOT,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            request(proc, "ping", {})
+            for run in range(repeats):
+                for index, case in enumerate(fixture["cases"]):
+                    reply, ms, size = request(proc, "tools/call", {"name": "mem_context", "arguments": {"query": case[1]}})
+                    data = json.loads(reply["content"][0]["text"])
+                    if size > 9000 or data.get("scan_errors"):
+                        raise RuntimeError(f"Unexpected response: {size} bytes, {data.get('scan_errors')}")
+                    row = score(fixture["domain"], case, data["hits"])
+                    if run == 0:
+                        rows.append(row)
+                    elif rows[index] != row:
+                        raise RuntimeError(f"Unstable answer for {case[1]}")
+                    timings.append(ms)
+                    sizes.append(size)
+        finally:
+            proc.stdin.close()
+    if proc.returncode:
+        raise RuntimeError(f"MCP server exited with status {proc.returncode}")
+    return {"queries": len(rows), "samples": len(timings), **quality(rows),
+            "latency_ms": {"median": statistics.median(timings),
+                           "p95": sorted(timings)[math.ceil(len(timings) * .95) - 1],
+                           "variance_ms2": statistics.pvariance(timings)},
+            "wire_bytes": {"median": statistics.median(sizes), "max": max(sizes)},
+            "by_category": {k: quality([r for r in rows if r["category"] == k])
+                            for k in sorted({row["category"] for row in rows})}, "cases": rows}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--serve", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.serve:
+        return serve(args.serve)
+    if args.repeats < 1:
+        parser.error("--repeats must be positive")
+    fixtures = json.loads((HERE / "korean_recall_cases.json").read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory() as directory:
+        report = {split: evaluate(Path(directory) / split, fixture, args.repeats)
+                  for split, fixture in fixtures.items()}
+    print(json.dumps({"reference_date": REFERENCE_DATE.isoformat(), "repeats": args.repeats,
+                      "command": f"python3 benchmarks/korean_recall.py --repeats {args.repeats}", "splits": report},
+                     ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

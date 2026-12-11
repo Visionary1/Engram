@@ -1,0 +1,48 @@
+import importlib.util
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "benchmarks" / "korean_recall.py"
+spec = importlib.util.spec_from_file_location("korean_recall_eval", SCRIPT)
+evaluation = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(evaluation)
+
+
+class KoreanRecallTests(unittest.TestCase):
+    def test_one_turn_separate_corpora_and_evidence(self):
+        proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "--repeats", "1"],
+                              check=True, capture_output=True, timeout=60)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["reference_date"], "2033-04-17")
+        self.assertEqual(set(report["splits"]), {"dev", "holdout"})
+        questions = set()
+        for split in report["splits"].values():
+            self.assertEqual(set(split["by_category"]),
+                             {"alias", "time", "correction", "exclusion", "no_answer", "long_tail"})
+            self.assertEqual(split["no_answer_fp_rate"], 0)
+            self.assertEqual(split["superseded_only_rate"], 0)
+            self.assertEqual(split["samples"], split["queries"])
+            self.assertLessEqual(split["wire_bytes"]["max"], 9000)
+            for case in split["cases"]:
+                self.assertNotIn(case["query"], questions)
+                questions.add(case["query"])
+                if case["category"] not in {"time", "no_answer"}:
+                    self.assertTrue(case["id_hit"], case)
+                    self.assertTrue(case["evidence"], case)
+
+    def test_correct_id_does_not_imply_visible_evidence(self):
+        case = ["correction", "질문", "gate", "확정 문장", "철회 문장"]
+        hits = [{"id": "grove/gate", "title": "확정 문장", "body": "철회 문장"},
+                {"id": "grove/other", "snippet": "확정 문장"}]
+        score = evaluation.score("grove", case, hits)
+        self.assertTrue(score["id_hit"])
+        self.assertFalse(score["evidence"])
+        self.assertTrue(score["superseded_only"])
+        hits[0]["snippet"] = "확정 문장"
+        score = evaluation.score("grove", case, hits)
+        self.assertTrue(score["evidence"])
+        self.assertFalse(score["superseded_only"])
