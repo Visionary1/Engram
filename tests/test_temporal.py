@@ -36,6 +36,22 @@ class QueryPeriodTests(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertIsNone(_extract_query_date_range(query, dt.date.min))
 
+    def test_ranges_and_comparisons_do_not_resolve_to_one_endpoint(self):
+        today = dt.date(2024, 3, 15)
+        queries = [
+            "교대 2024년 2월부터 3월까지", "2024년 2월과 3월", "2월 및 2024년 3월",
+            "2024-02-01..2024-03-01", "..2024-03-01", "2024/03/01..", "2024.03.01 -",
+            "지난달보다 이번 달", "올해를 작년과 비교", "지난달에 비해", "2024년 이전", "2024-03 이후",
+            "지난달부터", "지난해까지", "since LAST month", "after 2024/03/01",
+            "until this year", "last month and earlier", "this year onwards",
+        ]
+        for query in queries:
+            with self.subTest(query=query):
+                self.assertIsNone(_extract_query_date_range(query, today))
+        for form in ("지난달을", "지난달의", "2024-02에는", "지난달에도"):
+            with self.subTest(form=form):
+                self.assertEqual(_extract_query_date_range(form, today), ("2024-02-01", "2024-02-29"))
+
 
 class TemporalMemoryTests(unittest.TestCase):
     def setUp(self):
@@ -95,6 +111,15 @@ class TemporalMemoryTests(unittest.TestCase):
             for slug in ("linked", "edited", "other"):
                 self.assertNotIn("temporal_match", rows["garden/" + slug]["signals"])
             self.assertNotIn("garden/separate", rows)
+
+    def test_ambiguous_range_contributes_no_temporal_score_on_the_wire(self):
+        self.note("first", "occurred_on: 2024-02-01\n")
+        self.note("last", "occurred_on: 2024-03-01\n")
+        for text in ("2024년 2월부터 3월까지", "2024-02-01..2024-03-01", "2024년 2월 이후"):
+            with self.subTest(text=text):
+                out = self.ro.call_tool("mem_context", {"query": "교대 " + text, "debug": True})
+                self.assertEqual({h["id"] for h in out["hits"]}, {"garden/first", "garden/last"})
+                self.assertFalse(any("temporal_match" in h["signals"] for h in out["hits"]))
 
     def test_v6_read_fallback_and_upgrades_preserve_both_caches(self):
         self.note("a", "occurred_on: 2028-03\n")

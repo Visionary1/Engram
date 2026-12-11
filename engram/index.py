@@ -47,16 +47,31 @@ _QUERY_DATE_RE = re.compile(
     r"(?P<numeric>[0-9]{4}[-./][0-9]+(?:[-./][0-9]+)?)(?![A-Za-z0-9_]|[./-][0-9])"
     r"|(?P<year>[0-9]{4})\s*년(?:\s*(?P<month>[0-9]+)\s*월(?:\s*(?P<day>[0-9]+)\s*일)?)?"
     r"|(?P<relative>지난\s*달|저번\s*달|이번\s*달|작년|지난해|올해|(?:last|this)\s+(?:month|year)\b)"
-    r"(?=$|[^\w]|(?:에는|에도|에서|에|엔|의|은|는|과|와|만|도)(?!\w)))",
+    r"|(?P<fragment>[0-9]{1,2}\s*[월일]))",
     re.IGNORECASE,
 )
+_DATE_SUFFIX = re.compile(r"(?:에는|에도|에서|으로|에|엔|의|은|는|을|를|이|가|과|와|만|도|로)?(?!\w)")
+_RANGE_PREFIX = re.compile(r"(?:\b(?:from|through|since|before|after|until|between|to|vs\.?|versus)|"
+                           r"\.\.|[<>]=?|[\x7e\u2013\u2014])\s*$", re.IGNORECASE)
+_RANGE_SUFFIX = re.compile(r"\s*(?:\.\.|[\x7e\u2013\u2014<>]|-(?=\s|[0-9]|$)|"
+                           r"부터|까지|이전|이후|이래|보다|대비|비해|비교|미만|초과|이상|이하|"
+                           r"(?:전|후)(?:에|의|로|부터|까지)?(?!\w)|"
+                           r"(?:onwards?|forward|and\s+(?:earlier|later)|to|through|until|versus|vs)\b)",
+                           re.IGNORECASE)
 
 
 def _extract_query_date_range(query: str, today: dt.date) -> tuple[str, str] | None:
     """Resolve a single explicit calendar period. Leave ambiguous queries unboosted."""
-    matches = _QUERY_DATE_RE.finditer(_nfc(query))
+    query = _nfc(query)
+    matches = _QUERY_DATE_RE.finditer(query)
     match = next(matches, None)
-    if match is None or next(matches, None) is not None:
+    if match is None or match["fragment"] or next(matches, None) is not None:
+        return None
+    # A lone recognized endpoint still does not bound a range such as "before last month".
+    suffix = query[match.end():]
+    particle = _DATE_SUFFIX.match(suffix)
+    if (particle is None or _RANGE_PREFIX.search(query[:match.start()])
+            or _RANGE_SUFFIX.match(suffix, particle.end())):
         return None
     try:
         if numeric := match["numeric"]:
