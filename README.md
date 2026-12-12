@@ -27,7 +27,7 @@ Engram은 **읽기와 쓰기 경로를 분리한 세 단계**(CQRS)로 동작해
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-ko-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-ko-light.svg">
-  <img alt="Engram 아키텍처: 읽기와 쓰기를 분리한 로컬 우선 AI 메모리 흐름" src="docs/assets/architecture-ko-light.svg" width="100%">
+  <img alt="Engram에서 여러 에이전트가 새 기록을 추가하고 정본과 함께 검색합니다. 전담 작성자는 근거를 검증해 정본에 반영하거나 확인을 기다립니다. 긴 원문은 이어 읽을 수 있고 선택형 백업은 복원 시험을 거칩니다." src="docs/assets/architecture-ko-light.svg" width="100%">
 </picture>
 
 ### 쓰기와 정리 라이프사이클

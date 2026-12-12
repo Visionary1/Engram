@@ -1,196 +1,120 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 624" width="920" height="624" role="img" aria-labelledby="title-en-light desc-en-light">
-  <title id="title-en-light">Engram Architecture (EN)</title>
-  <desc id="desc-en-light">Local-first, CQRS, single-writer Engram AI memory architecture</desc>
-  <defs>
-    <marker id="arrow-blue-en-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0969DA"/>
-    </marker>
-    <marker id="arrow-purple-en-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#8250DF"/>
-    </marker>
-    <marker id="arrow-green-en-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#1A7F37"/>
-    </marker>
-    <marker id="arrow-neutral-en-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#6E7781"/>
-    </marker>
-    <style>
-      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Pretendard', 'Malgun Gothic', 'Segoe UI', sans-serif; }
-      .mono { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace; }
-    </style>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 776" width="960" height="776" role="img" aria-labelledby="title-en-light desc-en-light" font-family="Arial, 'Apple SD Gothic Neo', 'Noto Sans CJK KR', 'Malgun Gothic', sans-serif">
+  <title id="title-en-light">How agents share memory in Engram</title>
+  <desc id="desc-en-light">Agents can search fresh traces before consolidation. One writer checks evidence and verifies trace integrity before and after Dreaming. Readers can inspect linked updates and page through long records. Optional backups are tested by restoring them.</desc>
+  <style>.mono { font-family: Menlo, Consolas, 'Liberation Mono', monospace; }</style>
+  <rect x="0.5" y="0.5" width="959" height="775" rx="18" fill="#ffffff" stroke="#c9d4e0"/>
 
-  <!-- Canvas -->
-  <rect x="0.5" y="0.5" width="919" height="623" rx="16" fill="#FFFFFF" stroke="#D0D7DE" stroke-width="1"/>
+  <!-- Shared local memory -->
+  <path d="M30 49l18 -9 18 9-18 9Z" stroke="#ffffff" stroke-width="2" fill="#086748"/>
+  <path d="M30 41l18 -9 18 9-18 9Z" stroke="#ffffff" stroke-width="2" fill="#6d39b6"/>
+  <path d="M30 33l18 -9 18 9-18 9Z" stroke="#ffffff" stroke-width="2" fill="#095db5"/>
+  <text x="78" y="50" fill="#152438" font-size="27" font-weight="700" text-anchor="start">Engram</text>
+  <path d="M196 27V54" fill="none" stroke="#c9d4e0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="216" y="48" fill="#152438" font-size="21" font-weight="700" text-anchor="start">How agents share memory</text>
+  <path transform="translate(794 30) scale(0.86)" d="M3 4h18v13H3Z M12 17v3 M8 20h8" stroke="#42546c" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <text x="821" y="46" fill="#42546c" font-size="14" font-weight="600" text-anchor="start">Local first</text>
+  <rect x="28" y="78" width="904" height="76" rx="12" fill="#f3f6fa" stroke="#c9d4e0"/>
+  <path transform="translate(48 102) scale(1.14)" d="M15 19v-1a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v1 M12 6.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0 M16 3.5a3.5 3.5 0 0 1 0 6.5 M18 13.5a5 5 0 0 1 4 5.2" stroke="#152438" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <text x="90" y="109" fill="#152438" font-size="18" font-weight="700" text-anchor="start">AI agents</text>
+  <text x="90" y="133" fill="#42546c" font-size="14" font-weight="400" text-anchor="start">OpenBot / Codex / Claude Desktop / Cursor</text>
+  <path d="M396 117H539 M403 111l-7 6 7 6 M532 111l7 6-7 6" fill="none" stroke="#667992" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="416" y="104" width="103" height="26" rx="2" fill="#f3f6fa" stroke="none"/>
+  <text x="467.5" y="122" fill="#42546c" font-size="13" font-weight="600" text-anchor="middle" class="mono">MCP stdio</text>
+  <path transform="translate(556 102) scale(1.14)" d="M4 3h16q1 0 1 1v5q0 1-1 1H4q-1 0-1-1V4q0-1 1-1Z M4 14h16q1 0 1 1v5q0 1-1 1H4q-1 0-1-1v-5q0-1 1-1Z M7 6.5h1 M7 17.5h1" stroke="#152438" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <text x="596" y="109" fill="#152438" font-size="18" font-weight="700" text-anchor="start">MCP server</text>
+  <text x="596" y="133" fill="#42546c" font-size="14" font-weight="400" text-anchor="start">Access modes</text>
+  <rect x="762" y="103" width="40" height="26" rx="7" fill="#eaf9f3" stroke="none"/>
+  <text x="782" y="121" fill="#086748" font-size="13" font-weight="600" text-anchor="middle" class="mono">ro</text>
+  <rect x="808" y="103" width="76" height="26" rx="7" fill="#edf6ff" stroke="none"/>
+  <text x="846" y="121" fill="#095db5" font-size="13" font-weight="600" text-anchor="middle" class="mono">capture</text>
+  <rect x="890" y="103" width="34" height="26" rx="7" fill="#f6f1ff" stroke="none"/>
+  <text x="907" y="121" fill="#6d39b6" font-size="13" font-weight="600" text-anchor="middle" class="mono">rw</text>
+  <path d="M229 155V205" fill="none" stroke="#095db5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M-8 -5 0 0 -8 5Z" transform="translate(229 211) rotate(90)" fill="#095db5"/>
+  <path d="M731 211V161" fill="none" stroke="#086748" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M-8 -5 0 0 -8 5Z" transform="translate(731 155) rotate(-90)" fill="#086748"/>
+  <rect x="162" y="169" width="134" height="27" rx="13" fill="#ffffff" stroke="#9cc7f6"/>
+  <text x="229" y="187" fill="#095db5" font-size="14" font-weight="700" text-anchor="middle" class="mono">mem_capture</text>
+  <rect x="664" y="169" width="134" height="27" rx="13" fill="#ffffff" stroke="#8bd5b9"/>
+  <text x="731" y="187" fill="#086748" font-size="14" font-weight="700" text-anchor="middle" class="mono">mem_context</text>
 
-  <!-- Header -->
-  <rect x="28" y="19" width="76" height="22" rx="6" fill="#DDF4FF" stroke="#54AEFF" stroke-width="1"/>
-  <text x="66" y="34" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#0969DA">ENGRAM</text>
-  <text x="116" y="35" class="sans" font-size="15.5" font-weight="700" fill="#1F2328">Local-First AI Memory with Split Read/Write Paths</text>
+  <!-- 1. Append one trace per capture -->
+  <rect x="28" y="212" width="402" height="114" rx="12" fill="#edf6ff" stroke="#9cc7f6"/>
+  <rect x="48" y="230" width="28" height="28" rx="8" fill="#095db5" stroke="none"/>
+  <text x="62" y="250" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle">1</text>
+  <text x="88" y="251" fill="#095db5" font-size="19" font-weight="700" text-anchor="start">Capture a trace</text>
+  <path transform="translate(385 231) scale(1)" d="M5 2h10l5 5v15H5Z M14 2v6h6 M9 12h7 M9 16h5" stroke="#095db5" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <text x="48" y="280" fill="#152438" font-size="15" font-weight="400" text-anchor="start">Each new trace gets its own JSON file.</text>
+  <text x="48" y="305" fill="#095db5" font-size="14" font-weight="500" text-anchor="start" class="mono">traces/fresh/*.json</text>
+  <path d="M431 269H524" fill="none" stroke="#095db5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M-8 -5 0 0 -8 5Z" transform="translate(529 269) rotate(0)" fill="#095db5"/>
+  <text x="480" y="257" fill="#095db5" font-size="13" font-weight="700" text-anchor="middle">Index now</text>
 
-  <!-- Legend -->
-  <circle cx="672" cy="30" r="4.5" fill="#0969DA"/>
-  <text x="683" y="34" class="sans" font-size="11.5" font-weight="600" fill="#57606A">Append</text>
-  <circle cx="754" cy="30" r="4.5" fill="#8250DF"/>
-  <text x="765" y="34" class="sans" font-size="11.5" font-weight="600" fill="#57606A">Dreaming</text>
-  <circle cx="836" cy="30" r="4.5" fill="#1A7F37"/>
-  <text x="847" y="34" class="sans" font-size="11.5" font-weight="600" fill="#57606A">Recall</text>
+  <!-- 2. Search and direct reads -->
+  <rect x="530" y="212" width="402" height="446" rx="12" fill="#ffffff" stroke="#8bd5b9"/>
+  <path d="M542 212.6H920Q931.4 212.6 931.4 224V270H530.6V224Q530.6 212.6 542 212.6Z" fill="#eaf9f3"/>
+  <rect x="550" y="228" width="28" height="28" rx="8" fill="#086748" stroke="none"/>
+  <text x="564" y="248" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle">2</text>
+  <text x="590" y="249" fill="#086748" font-size="19" font-weight="700" text-anchor="start">Search notes and traces</text>
+  <path transform="translate(889 230) scale(1)" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6" stroke="#086748" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <path transform="translate(550 288) scale(0.92)" d="M3 6c0-5 18-5 18 0S3 11 3 6v12c0 5 18 5 18 0V6 M3 12c0 5 18 5 18 0" stroke="#086748" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <text x="583" y="305" fill="#152438" font-size="16" font-weight="700" text-anchor="start">SQLite search index</text>
+  <text x="909" y="305" fill="#42546c" font-size="14" font-weight="500" text-anchor="end" class="mono">v7</text>
+  <text x="550" y="333" fill="#42546c" font-size="15" font-weight="400" text-anchor="start">Find words and passages before Dreaming.</text>
+  <text x="550" y="358" fill="#42546c" font-size="15" font-weight="400" text-anchor="start">Auto search can skip a Gemini request</text>
+  <text x="550" y="380" fill="#42546c" font-size="15" font-weight="400" text-anchor="start">when local matches are strong.</text>
+  <rect x="550" y="396" width="362" height="32" rx="7" fill="#eaf9f3" stroke="none"/>
+  <text x="731" y="417" fill="#086748" font-size="14" font-weight="600" text-anchor="middle">Use --no-embed to disable embeddings</text>
+  <path d="M550 447H912" fill="none" stroke="#c9d4e0" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path transform="translate(550 465) scale(0.94)" d="M9 14a5 5 0 0 0 7.5.5l4-4a5 5 0 0 0-7-7l-2 2 M15 10a5 5 0 0 0-7.5-.5l-4 4a5 5 0 0 0 7 7l2-2" stroke="#086748" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <text x="583" y="482" fill="#152438" font-size="16" font-weight="700" text-anchor="start">Check linked updates</text>
+  <text x="550" y="509" fill="#42546c" font-size="15" font-weight="400" text-anchor="start">Read an active note by ID to see up to three</text>
+  <text x="550" y="531" fill="#42546c" font-size="15" font-weight="400" text-anchor="start">linked fresh trace IDs.</text>
+  <path transform="translate(550 552) scale(0.94)" d="M12 6c-2-2-6-3-10-2v15c4-1 8 0 10 2 2-2 6-3 10-2V4c-4-1-8 0-10 2v15" stroke="#086748" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <text x="583" y="569" fill="#152438" font-size="16" font-weight="700" text-anchor="start">From summary to full text</text>
+  <text x="550" y="596" fill="#42546c" font-size="14.5" font-weight="400" text-anchor="start">Scan summaries, then page through one record.</text>
+  <text x="550" y="633" fill="#086748" font-size="14" font-weight="600" text-anchor="start">9,000 bytes by default</text>
+  <text x="813" y="633" fill="#086748" font-size="13" font-weight="600" text-anchor="end" class="mono">next_cursor</text>
+  <path d="M823 628h19m-5 -4 5 4-5 4" fill="none" stroke="#086748" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="854" y="633" fill="#086748" font-size="13" font-weight="600" text-anchor="start" class="mono">cursor</text>
 
-  <line x1="28" y1="54" x2="892" y2="54" stroke="#EAEEF2" stroke-width="1"/>
+  <!-- 3. Review, consolidate and retain evidence -->
+  <path d="M229 327V360" fill="none" stroke="#6d39b6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M-8 -5 0 0 -8 5Z" transform="translate(229 365) rotate(90)" fill="#6d39b6"/>
+  <rect x="28" y="366" width="402" height="160" rx="12" fill="#f6f1ff" stroke="#cbb4ee"/>
+  <rect x="48" y="383" width="28" height="28" rx="8" fill="#6d39b6" stroke="none"/>
+  <text x="62" y="403" fill="#ffffff" font-size="16" font-weight="700" text-anchor="middle">3</text>
+  <text x="88" y="404" fill="#6d39b6" font-size="19" font-weight="700" text-anchor="start">One writer reviews the batch</text>
+  <path transform="translate(385 385) scale(1)" d="M21 14a9 9 0 0 1-11-11 9.2 9.2 0 1 0 11 11Z" stroke="#6d39b6" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <text x="48" y="434" fill="#152438" font-size="15" font-weight="400" text-anchor="start">Check traces and source links before and after.</text>
+  <text x="48" y="459" fill="#152438" font-size="15" font-weight="400" text-anchor="start">Flag conflicting or high-stakes records</text>
+  <text x="48" y="481" fill="#152438" font-size="15" font-weight="400" text-anchor="start">for confirmation.</text>
+  <text x="48" y="510" fill="#6d39b6" font-size="14" font-weight="600" text-anchor="start" class="mono">Dreaming</text>
+  <path d="M229 527V556" fill="none" stroke="#6d39b6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M-8 -5 0 0 -8 5Z" transform="translate(229 561) rotate(90)" fill="#6d39b6"/>
+  <rect x="28" y="562" width="402" height="96" rx="12" fill="#ffffff" stroke="#cbb4ee"/>
+  <path transform="translate(48 577) scale(0.94)" d="M6 7v10 M6 17c0-8 12-3 12-10 M8.5 4.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M20.5 4.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M8.5 19.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0" stroke="#6d39b6" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <text x="80" y="595" fill="#152438" font-size="16" font-weight="700" text-anchor="start">Keep notes and originals in Git</text>
+  <text x="48" y="620" fill="#42546c" font-size="14" font-weight="600" text-anchor="start">Notes</text>
+  <text x="409" y="620" fill="#42546c" font-size="13" font-weight="500" text-anchor="end" class="mono">memories/   lenses/</text>
+  <text x="48" y="642" fill="#42546c" font-size="14" font-weight="600" text-anchor="start">Settled traces</text>
+  <text x="409" y="642" fill="#42546c" font-size="13" font-weight="500" text-anchor="end" class="mono">traces/settled/</text>
+  <path d="M431 610H471Q480 610 480 601V318Q480 309 489 309H524" fill="none" stroke="#086748" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M-8 -5 0 0 -8 5Z" transform="translate(529 309) rotate(0)" fill="#086748"/>
+  <rect x="440" y="443" width="80" height="48" rx="2" fill="#ffffff" stroke="none"/>
+  <text x="480" y="463" fill="#086748" font-size="13" font-weight="700" text-anchor="middle">Sync</text>
+  <text x="480" y="481" fill="#086748" font-size="13" font-weight="700" text-anchor="middle">notes</text>
 
-  <!-- TIER 1: Multiple AI Agents -->
-  <g>
-    <rect x="170" y="72" width="580" height="58" rx="12" fill="#F6F8FA" stroke="#D0D7DE" stroke-width="1.2"/>
-    <text x="192" y="97" class="sans" font-size="14.5" font-weight="700" fill="#1F2328">Multiple AI Agents</text>
-    <text x="192" y="116" class="sans" font-size="11.5" fill="#57606A">OpenBot / Codex / Claude Desktop / Cursor</text>
-
-    <rect x="466" y="88" width="80" height="26" rx="7" fill="#EAEEF2" stroke="#D0D7DE" stroke-width="1"/>
-    <text x="506" y="105" text-anchor="middle" class="mono" font-size="11.5" font-weight="600" fill="#1F2328">Coding</text>
-
-    <rect x="556" y="88" width="88" height="26" rx="7" fill="#EAEEF2" stroke="#D0D7DE" stroke-width="1"/>
-    <text x="600" y="105" text-anchor="middle" class="mono" font-size="11.5" font-weight="600" fill="#1F2328">Research</text>
-
-    <rect x="654" y="88" width="76" height="26" rx="7" fill="#EAEEF2" stroke="#D0D7DE" stroke-width="1"/>
-    <text x="692" y="105" text-anchor="middle" class="mono" font-size="11.5" font-weight="600" fill="#1F2328">Planner</text>
-  </g>
-
-  <!-- Connector Tier 1 <-> Tier 2 -->
-  <line x1="460" y1="133" x2="460" y2="162" stroke="#6E7781" stroke-width="1.8" marker-start="url(#arrow-neutral-en-light)" marker-end="url(#arrow-neutral-en-light)"/>
-  <rect x="472" y="138" width="112" height="20" rx="10" fill="#EAEEF2" stroke="#D0D7DE" stroke-width="1"/>
-  <text x="528" y="152" text-anchor="middle" class="mono" font-size="10.5" font-weight="600" fill="#57606A">JSON-RPC stdio</text>
-
-  <!-- TIER 2: MCP Server -->
-  <g>
-    <rect x="170" y="166" width="580" height="58" rx="12" fill="#F6F8FA" stroke="#54AEFF" stroke-width="1.3"/>
-    <text x="192" y="191" class="sans" font-size="14.5" font-weight="700" fill="#1F2328">Engram MCP Server</text>
-    <text x="192" y="210" class="sans" font-size="11.5" fill="#57606A">Three-tier least-privilege capability isolation</text>
-
-    <rect x="522" y="182" width="52" height="26" rx="7" fill="#DAFBE1" stroke="#4AC26B" stroke-width="1"/>
-    <text x="548" y="199" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#1A7F37">ro</text>
-
-    <rect x="584" y="182" width="80" height="26" rx="7" fill="#DDF4FF" stroke="#54AEFF" stroke-width="1"/>
-    <text x="624" y="199" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#0969DA">capture</text>
-
-    <rect x="674" y="182" width="56" height="26" rx="7" fill="#FBEFFF" stroke="#C297FF" stroke-width="1"/>
-    <text x="702" y="199" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#8250DF">rw</text>
-  </g>
-
-  <!-- Connectors Tier 2 <-> Tier 3 -->
-  <line x1="238" y1="224" x2="238" y2="282" stroke="#0969DA" stroke-width="2" marker-end="url(#arrow-blue-en-light)"/>
-  <rect x="114.0" y="241" width="248" height="24" rx="12" fill="#FFFFFF" stroke="#54AEFF" stroke-width="1.2"/>
-  <text x="238" y="257" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#0969DA">1. Append-only trace (mem_capture)</text>
-
-  <line x1="682" y1="286" x2="682" y2="228" stroke="#1A7F37" stroke-width="2" marker-end="url(#arrow-green-en-light)"/>
-  <rect x="549.0" y="241" width="266" height="24" rx="12" fill="#FFFFFF" stroke="#4AC26B" stroke-width="1.2"/>
-  <text x="682" y="257" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#1A7F37">One-turn recall (mem_context, 9,000B)</text>
-
-  <!-- ========================================================= -->
-  <!-- LEFT LANE: Write & Consolidation                          -->
-  <!-- ========================================================= -->
-
-  <!-- Card A: Fresh Traces -->
-  <g>
-    <rect x="34" y="286" width="408" height="78" rx="12" fill="#F6F8FA" stroke="#D0D7DE" stroke-width="1.2"/>
-    <rect x="34" y="286" width="5" height="78" rx="2.5" fill="#0969DA"/>
-    <text x="54" y="314" class="sans" font-size="14.5" font-weight="700" fill="#1F2328">Fresh Trace Inbox</text>
-    <rect x="276" y="297" width="150" height="23" rx="6" fill="#EAEFF5"/>
-    <text x="351" y="312.5" text-anchor="middle" class="mono" font-size="11" font-weight="600" fill="#24292F">traces/fresh/*.json</text>
-    <text x="54" y="344" class="sans" font-size="12" fill="#57606A">One JSON file per capture, no concurrent note clobbering</text>
-  </g>
-
-  <!-- Connector A -> B: Dreaming -->
-  <line x1="238" y1="364" x2="238" y2="404" stroke="#8250DF" stroke-width="2" marker-end="url(#arrow-purple-en-light)"/>
-  <rect x="134.0" y="373" width="208" height="22" rx="11" fill="#FFFFFF" stroke="#C297FF" stroke-width="1.1"/>
-  <text x="238" y="388" text-anchor="middle" class="sans" font-size="11" font-weight="700" fill="#8250DF">3. Verify evidence overnight</text>
-
-  <!-- Card B: Single Dreaming Writer -->
-  <g>
-    <rect x="34" y="408" width="408" height="64" rx="12" fill="#F6F8FA" stroke="#C297FF" stroke-width="1.2"/>
-    <rect x="34" y="408" width="5" height="64" rx="2.5" fill="#8250DF"/>
-    <text x="54" y="434" class="sans" font-size="14.2" font-weight="700" fill="#1F2328">1 Designated Writer (Dreaming)</text>
-    <rect x="322" y="417" width="104" height="23" rx="6" fill="#FBEFFF" stroke="#C297FF" stroke-width="1"/>
-    <text x="374" y="432.5" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#8250DF">Single-Writer</text>
-    <text x="54" y="456" class="sans" font-size="11.5" fill="#57606A">Checks evidence, updates canonical notes, archives to dormant/</text>
-  </g>
-
-  <!-- Git Canonical Frame -->
-  <g>
-    <rect x="34" y="502" width="408" height="98" rx="12" fill="#F3F6FA" stroke="#B6C2CF" stroke-width="1.2" stroke-dasharray="5 3"/>
-
-    <!-- Fork Arrows B -> C1 & C2 -->
-    <path d="M 238 472 L 238 483 L 136 483 L 136 524" fill="none" stroke="#8250DF" stroke-width="1.8" marker-end="url(#arrow-purple-en-light)"/>
-    <path d="M 238 483 L 334 483 L 334 524" fill="none" stroke="#8250DF" stroke-width="1.8" marker-end="url(#arrow-purple-en-light)"/>
-
-    <!-- Git Label Pill -->
-    <rect x="153.0" y="492" width="170" height="20" rx="10" fill="#FFFFFF" stroke="#B6C2CF" stroke-width="1"/>
-    <text x="238" y="506" text-anchor="middle" class="sans" font-size="10.8" font-weight="700" fill="#57606A">Git History, Diffs, Rollback</text>
-
-    <!-- Card C1: Settled Traces -->
-    <rect x="46" y="528" width="180" height="60" rx="9" fill="#FFFFFF" stroke="#D0D7DE" stroke-width="1.1"/>
-    <text x="60" y="552" class="sans" font-size="13" font-weight="700" fill="#1F2328">Settled Traces</text>
-    <rect x="60" y="560" width="114" height="20" rx="5" fill="#EAEFF5"/>
-    <text x="117" y="574" text-anchor="middle" class="mono" font-size="10.5" fill="#24292F">traces/settled/</text>
-
-    <!-- Card C2: Canonical Markdown -->
-    <rect x="238" y="528" width="192" height="60" rx="9" fill="#FFFFFF" stroke="#C297FF" stroke-width="1.2"/>
-    <text x="252" y="552" class="sans" font-size="13" font-weight="700" fill="#1F2328">Canonical Markdown</text>
-    <rect x="252" y="560" width="142" height="20" rx="5" fill="#EAEFF5"/>
-    <text x="323" y="574" text-anchor="middle" class="mono" font-size="10.5" fill="#24292F">memories/, lenses/</text>
-  </g>
-
-  <!-- ========================================================= -->
-  <!-- MIDDLE BRIDGE ARROWS (Left Lane -> Right Lane)            -->
-  <!-- ========================================================= -->
-
-  <!-- Bridge 1: Fresh -> SQLite Index -->
-  <line x1="442" y1="325" x2="544" y2="325" stroke="#0969DA" stroke-width="2" marker-end="url(#arrow-blue-en-light)"/>
-  <rect x="450.0" y="299" width="88" height="20" rx="10" fill="#DDF4FF" stroke="#54AEFF" stroke-width="1"/>
-  <text x="494" y="313" text-anchor="middle" class="sans" font-size="10.8" font-weight="700" fill="#0969DA">2. Index now</text>
-
-  <!-- Bridge 2: Git Canonical -> SQLite Index -->
-  <path d="M 430 558 L 494 558 L 494 402 L 544 402" fill="none" stroke="#1A7F37" stroke-width="2" marker-end="url(#arrow-green-en-light)"/>
-  <rect x="455.0" y="470" width="78" height="22" rx="11" fill="#FFFFFF" stroke="#4AC26B" stroke-width="1.1"/>
-  <text x="494" y="485" text-anchor="middle" class="sans" font-size="10.8" font-weight="700" fill="#1A7F37">Sync index</text>
-
-  <!-- ========================================================= -->
-  <!-- RIGHT LANE: Read & Derived Index                          -->
-  <!-- ========================================================= -->
-
-  <!-- Card D: SQLite Derived Index -->
-  <g>
-    <rect x="548" y="286" width="338" height="162" rx="12" fill="#F6F8FA" stroke="#4AC26B" stroke-width="1.3"/>
-    <rect x="548" y="286" width="5" height="162" rx="2.5" fill="#1A7F37"/>
-
-    <text x="568" y="314" class="sans" font-size="14.5" font-weight="700" fill="#1F2328">SQLite Derived Index</text>
-    <rect x="722" y="297" width="148" height="23" rx="6" fill="#DAFBE1" stroke="#4AC26B" stroke-width="1"/>
-    <text x="796" y="312.5" text-anchor="middle" class="mono" font-size="10.8" font-weight="700" fill="#1A7F37">.index/engram.db v7</text>
-
-    <circle cx="574" cy="342" r="2.8" fill="#1A7F37"/>
-    <text x="586" y="346" class="sans" font-size="11.8" fill="#57606A">Words, trigrams, bilingual aliases, link hops</text>
-
-    <circle cx="574" cy="367" r="2.8" fill="#1A7F37"/>
-    <text x="586" y="371" class="sans" font-size="11.8" fill="#57606A">Fully rebuildable from canonical notes and traces</text>
-
-    <circle cx="574" cy="392" r="2.8" fill="#1A7F37"/>
-    <text x="586" y="396" class="sans" font-size="11.8" fill="#57606A">Non-destructive read-only fallback on older DBs</text>
-
-    <rect x="568" y="413" width="302" height="23" rx="6" fill="#EAEEF2" stroke="#D0D7DE" stroke-width="1"/>
-    <text x="719" y="428.5" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#1F2328">Zero third-party runtime packages (Python stdlib)</text>
-  </g>
-
-  <!-- Dashed Connector D -> E -->
-  <line x1="717" y1="448" x2="717" y2="498" stroke="#6E7781" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-neutral-en-light)"/>
-  <rect x="607.0" y="462" width="220" height="22" rx="11" fill="#FFFFFF" stroke="#D0D7DE" stroke-width="1"/>
-  <text x="717" y="477" text-anchor="middle" class="sans" font-size="10.8" font-weight="600" fill="#57606A">Optional (offline mode: --no-embed)</text>
-
-  <!-- Card E: Optional Semantic Embeddings -->
-  <g>
-    <rect x="548" y="502" width="338" height="98" rx="12" fill="#F9FAFB" stroke="#D0D7DE" stroke-width="1.2" stroke-dasharray="5 3"/>
-    <text x="568" y="530" class="sans" font-size="14" font-weight="700" fill="#1F2328">Optional Semantic Embeddings</text>
-    <rect x="804" y="514" width="66" height="22" rx="6" fill="#FFF8C5" stroke="#D4A72C" stroke-width="1"/>
-    <text x="837" y="529" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#9A6700">Optional</text>
-
-    <text x="568" y="558" class="sans" font-size="11.6" fill="#57606A">Built-in: Gemini API (doc and query vector caches)</text>
-    <text x="568" y="580" class="sans" font-size="11.6" fill="#57606A">Opt out per note: no_embed: true / swappable adapter</text>
-  </g>
+  <!-- Optional restore-verified backup -->
+  <rect x="28" y="684" width="904" height="66" rx="12" fill="#f3f6fa" stroke="#c9d4e0"/>
+  <path transform="translate(47 704) scale(1.05)" d="M12 2 3.5 5v6c0 5 4 9.2 8.5 11 4.5-1.8 8.5-6 8.5-11V5Z M8 11.6l2.6 2.6L16 8.8" stroke="#152438" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <text x="84" y="723" fill="#152438" font-size="16" font-weight="700" text-anchor="start">Optional backup</text>
+  <path d="M248 698V736" fill="none" stroke="#c9d4e0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="327" y="723" fill="#152438" font-size="15" font-weight="600" text-anchor="middle">Preflight</text>
+  <text x="482" y="723" fill="#152438" font-size="15" font-weight="600" text-anchor="middle">Create backup</text>
+  <text x="654" y="723" fill="#152438" font-size="15" font-weight="600" text-anchor="middle">Test restore</text>
+  <text x="833" y="723" fill="#152438" font-size="15" font-weight="600" text-anchor="middle">Mark as latest</text>
+  <path d="M391 717h20m-6 -5 6 5-6 5" fill="none" stroke="#667992" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M557 717h20m-6 -5 6 5-6 5" fill="none" stroke="#667992" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M731 717h20m-6 -5 6 5-6 5" fill="none" stroke="#667992" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

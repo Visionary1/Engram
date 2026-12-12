@@ -27,7 +27,7 @@ Engram runs a **three-stage split read/write lifecycle (CQRS)**.
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-en-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-en-light.svg">
-  <img alt="Engram architecture: local-first AI memory with split read/write paths" src="docs/assets/architecture-en-light.svg" width="100%">
+  <img alt="Agents search fresh traces alongside canonical notes in Engram. One writer checks evidence, updates notes and flags uncertain records for review. Readers can page through long records. Optional backups are tested by restoring them." src="docs/assets/architecture-en-light.svg" width="100%">
 </picture>
 
 ### Capture and consolidation lifecycle
