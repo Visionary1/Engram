@@ -33,22 +33,23 @@ Engram runs a **three-stage split read/write lifecycle (CQRS)**.
 ### Capture and consolidation lifecycle
 
 1. **Append-only capture during work (`traces/fresh/`)**: When an agent records a new fact, Engram writes one JSON file per observation into `traces/fresh/` without touching canonical notes. Concurrent captures do not overwrite one another.
-2. **Immediate local search before consolidation (`.index/engram.db`)**: Fresh traces enter the local full-text search index immediately so they are searchable before overnight curation. Semantic embeddings for new traces are generated later when you run `reindex`. If index updates are deferred, the capture response reports the reason in `index_error`.
+2. **Immediate local search before consolidation (`.index/engram.db`)**: Fresh traces enter the local full-text search index immediately so you can search them by words and related passages even before `reindex` or overnight curation. Semantic embeddings for new traces are generated later when you run `reindex`. If index updates are deferred, the capture response reports the reason in `index_error`.
 3. **Overnight single-writer consolidation (Dreaming)**: On a schedule, one designated writer verifies evidence from fresh traces and updates topic memories (`memories/`) and reasoning frameworks called **lenses** (`lenses/`). Reviewed traces move to `traces/settled/` and commit to Git alongside the edits. Retired canonical notes move to `dormant/`. This pairs append-only ingestion with scheduled compaction (LSM-Tree Compaction). You configure the writer and schedule with the templates below.
 
-### Progressive one-turn recall (`mem_context`)
+### Progressive context loading (`mem_context`)
 
-Dumping every note into a prompt drowns relevant facts in noise. Engram's `mem_context` MCP tool loads just what the agent needs in a single turn within a **default 9,000-byte response budget** (Progressive Disclosure).
+Dumping every note into a prompt drowns relevant facts in noise. Engram's `mem_context` MCP tool returns **up to 9,000 bytes per call by default**. Set `max_bytes` to adjust the limit from 2,000 to 32,000 bytes. Shortlist records by summary, fetch the IDs you need, and read longer records one page at a time.
 
 | Call pattern | Key arguments | What it returns |
 | :--- | :--- | :--- |
 | **Orient** | No arguments (`include_atlas`, `domain`, `include_fresh` optional) | Current focus from `COMPASS.md`, lenses, up to 10 procedures (`workflow`), per-domain document counts (with up to 4 recent IDs per domain), and summaries of recent fresh traces |
-| **Search** | `query` (`orient: true`, `kind` optional) | Full bodies for up to the top 3 hits plus short snippets for the rest; long bodies center around matching passages when available |
-| **Direct read** | Up to 10 `ids` (`include_history: true` optional) | Canonical notes or settled trace originals; shortened bodies set `body_truncated` |
+| **Search** | `query` (`orient: true`, `kind`, `view`, `search` optional) | By default, bodies for up to the top 3 hits plus short snippets for the rest (long bodies center around matching passages). Set `view: "summary"` to shortlist candidates compactly |
+| **Direct read** | Up to 10 `ids` (`include_history: true`, `view`, `cursor` optional) | Fresh traces and canonical notes (active notes include up to 3 `related_fresh_ids`), or archived `dormant/` notes and settled traces when `include_history: true`; shortened bodies set `body_truncated` |
 
-- When no usable index exists, orientation falls back to atlas order. Pass `include_atlas: true` for the full directory (`ATLAS.md`), pass `domain` for one domain's section, or set `include_fresh: false` to omit fresh trace summaries.
-- Add `orient: true` alongside `query` to get both the current overview and search hits in one call.
-- Search combines word matching, three-character sequences (trigrams), spacing-insensitive lookup, and bilingual aliases listed in frontmatter. When embeddings are enabled, reciprocal rank fusion (RRF) merges lexical and semantic rankings. Pass `--hops 1` to CLI `recall` to traverse document links one hop.
+- When no usable index exists, orientation falls back to atlas order. Pass `include_atlas: true` for the full directory (`ATLAS.md`), pass `domain` for one domain's section, or add `orient: true` alongside `query` to get the overview and search hits in one call.
+- **Shortlisting and paginated reads**: Use `view: "summary"` to shortlist candidates, then fetch up to 10 records with `ids` alone (without `query`). When a long body is cut short, request that single ID alone in `detail` view without `query` or `orient`. Pass `items[0].next_cursor` unchanged as `cursor` on the next call while keeping the same ID and `include_history` setting, join consecutive `body` segments directly with no separator, stop once `next_cursor` is absent, and restart from the beginning if the record changes. Pass `include_history: true` to read archived `dormant/` notes or settled original traces by ID.
+- **Search modes and fresh records**: Search combines word matching, three-character sequences (trigrams), spacing-insensitive lookup, and bilingual aliases listed in frontmatter, and fresh traces are searchable by words and related passages even before `reindex`. When embeddings are enabled, reciprocal rank fusion (RRF) merges lexical and semantic rankings; MCP search still defaults to `search: "auto"`, which skips external calls on some strong local matches. Choose `search: "lexical"` for local matching only, `search: "hybrid"` to request semantic search when configured, or `--no-embed` to block all embedding requests. Pass `--hops 1` to CLI `recall` to traverse document links one hop. When both fresh decisions and canonical notes exist, inspect them together; neither recency nor a link implies automatic approval or unconditional priority over the canonical note.
+- **Verification fields and explicit trace links**: Before relying on a note, check `review_by`, `status`, and `superseded_by` (when present); on traces, check `origin_tier` and `stakes`. Including an existing canonical note's exact ID in `mem_capture`'s `entities` surfaces up to 3 unconsolidated related traces in `related_fresh_ids` when reading that active canonical note by ID. Setting `include_fresh: false` omits both those links and fresh overview summaries.
 
 ## How Engram compares
 
@@ -87,12 +88,12 @@ Unchecked memory goes stale fast. Active decisions and open threads carry a revi
 Marking a record `stakes: high` preserves its importance so the designated writer can flag decisions for human review.
 
 #### 5. Evidence provenance, dated event recall, procedures, and `digest`
-- **Provenance (`source_trace_ids`, `include_history: true`)**: New material decisions or corrections can record supporting trace IDs in frontmatter, such as `source_trace_ids: [trc_example]` (replace with real IDs). Reading a note by ID returns these references; if trimmed by budget, `source_trace_ids_omitted` reports how many were left out. Pass a settled trace ID with `include_history: true` to read the original capture. When merging conclusions, carry forward only still-valid evidence, keep retracted evidence in `History`, and count repeated reports of the same source once.
+- **Provenance (`source_trace_ids`, `include_history: true`)**: New material decisions or corrections can record supporting trace IDs in frontmatter, such as `source_trace_ids: [trc_example]` (replace with real IDs). Reading a note by ID returns these references; if trimmed by budget, `source_trace_ids_omitted` reports how many were left out. Pass an archived `dormant/` note or settled trace ID with `include_history: true` to read the original. When merging conclusions, carry forward only still-valid evidence, keep retracted evidence in `History`, and count repeated reports of the same source once.
 - **Event-dated recall (`occurred_on`)**: For a note tied to a single calendar day or month, set `occurred_on: 2031-03-12` or `occurred_on: 2031-03` (omit when uncertain or covering multiple events). Queries like "last month gate procedure" give matching event dates a boost among relevant candidates. Keep `updated` for edits and `review_by` for review deadlines.
-- **Procedures (`workflow`) and `digest`**: Store repeatable checklists with `kind: "workflow"` and look them up later with `kind: "workflow"` in `mem_context`. Use `source_chat` (a single-line conversation ID up to 200 characters) on traces and `source_ref` on canonical notes for file citations. Run `digest` to emit a compact Markdown summary (default 20 lines, 1,200 bytes; configurable via `--max-lines` and `--max-bytes`) suitable for session-start instructions.
+- **Procedures (`workflow`) and `digest`**: Store repeatable checklists with `kind: "workflow"` and look them up later with `kind: "workflow"` in `mem_context`. Use `source_chat` (a single-line conversation ID up to 200 characters) on traces and `source_ref` on canonical notes for file citations. Run `digest` to emit a compact Markdown summary (default 20 lines, 1,200 bytes; configurable via `--max-lines` and `--max-bytes`) suitable for session-start instructions. In the Python API only, use `build_digest(..., include_fresh_count=False)` to omit the fresh trace count.
 
 #### 6. Offline Korean one-turn recall benchmark
-After adding `occurred_on`, we evaluated Korean one-turn recall offline with embeddings off (`--no-embed`, default 9,000-byte budget). Full methodology and raw metrics live in [Korean one-turn recall results](benchmarks/korean-recall-results.md) (Korean).
+To evaluate the effect of `occurred_on`, we ran an offline Korean one-turn recall benchmark with embeddings off (`--no-embed`, default 9,000-byte budget). Full methodology and raw metrics live in [Korean one-turn recall results](benchmarks/korean-recall-results.md) (Korean).
 
 | Stage | Split | Top-3 answer recall | Temporal top-3 recall | Temporal evidence and date | Median latency |
 | :--- | :--- | ---: | ---: | ---: | ---: |
@@ -101,7 +102,7 @@ After adding `occurred_on`, we evaluated Korean one-turn recall offline with emb
 | After `occurred_on` (P2) | dev | **11/11** | **6/6** | **6/6** | **1.280ms** |
 | After `occurred_on` (P2) | holdout | **11/11** | **6/6** | **6/6** | **1.270ms** |
 
-Adding `occurred_on` raised temporal top-3 recall from `2/6` and `3/6` to `6/6` on both splits, lifted overall top-3 recall to `11/11`, and held median latency around `1.28ms` (p95 `2.089-2.177ms`). These numbers come from small synthetic vaults with 14 questions per split (11 answerable, 6 temporal) measured offline; they should not be generalized directly to large production vaults or networked embedding latency.
+In that experiment, adding `occurred_on` raised temporal top-3 recall from `2/6` and `3/6` to `6/6` on both splits, lifted overall top-3 recall to `11/11`, and held median latency around `1.28ms` (p95 `2.089-2.177ms`). These figures are scoped strictly to that offline `occurred_on` experiment on small synthetic vaults with 14 questions per split (11 answerable, 6 temporal); they do not benchmark later features and should not be generalized directly to large production vaults or networked embedding latency.
 
 #### 7. Local-first operation and restore-verified backups
 Your vault stays on your own computer. With `--no-embed`, search requires no external account or network access. The bundled backup example restores Git repositories and fresh traces into a temporary directory and checks both indexes and documents before promoting a backup to latest.
@@ -131,7 +132,7 @@ engram --vault "$VAULT" --no-embed build-atlas
 engram --vault "$VAULT" --no-embed lint
 ```
 
-- Check that the `trace_id` returned by `capture` shows up in `recall` with `source_type: trace`. Fresh traces are searchable immediately, before overnight Dreaming runs.
+- Check that the `trace_id` returned by `capture` shows up in `recall` with `source_type: trace`. Fresh traces are searchable immediately, before `reindex` or overnight Dreaming runs.
 - `build-atlas` refreshes the canonical directory (`ATLAS.md`), and `lint` validates structure and links (returning exit code `1` on errors).
 
 To save a repeatable procedure and render a short session-start digest:
@@ -157,7 +158,7 @@ The current SQLite index schema is **version 7**. On vaults with an older schema
 | CLI | `recall`, `read`, `capture` | Search vault (`--hops 1` follows links), read by ID, append a fresh trace to `traces/fresh/` |
 | CLI | `build-atlas`, `reindex`, `lint` | Regenerate `ATLAS.md`, sync or rebuild SQLite index, validate deadlines and structure |
 | CLI | `check-embed`, `mcp` | Verify embedding API connectivity and models, run stdio JSON-RPC MCP server |
-| MCP | `mem_context`, `mem_capture` | One-turn orient/search/read (all modes), append fresh traces (`capture` and `rw` modes only) |
+| MCP | `mem_context`, `mem_capture` | Get an overview, search, read summaries and page through records (all modes). Append fresh traces in `capture` and `rw` modes only |
 
 ### 2. Connect an MCP client
 
@@ -195,11 +196,19 @@ args = ["--vault", "/absolute/path/to/vault", "--mode", "capture", "--no-embed",
 }
 ```
 
+#### Optional MCP local log (off by default)
+Optional local MCP logging is disabled by default. Enable it either by setting `ENGRAM_TELEMETRY_LOG=1` or by creating `.index/.telemetry_enabled` in the vault. Engram appends entries to `.index/telemetry.jsonl`. When the log rotates, Engram keeps the previous file as `.index/telemetry.prev.jsonl`.
+
+- **Sensitive data warning**: Beyond performance metrics, logs can record sensitive details from successful calls, including search queries, IDs, and previews of saved bodies.
+- **Read-only (`ro`) mode caveat**: Even an MCP server running in `ro` mode can write to this log if the process has write permission to an existing `.index` directory.
+- **Disabling and existing files**: To stop logging, unset `ENGRAM_TELEMETRY_LOG` and remove `.index/.telemetry_enabled`. Existing log files remain on disk.
+- **Separate from external requests**: This log stays local under `.index/` and is distinct from external API traffic such as optional Gemini embeddings below.
+
 ### 3. Optional embeddings (semantic search)
 
 Enable semantic embeddings when you want to find conceptually related records even when exact wording differs.
 
-By default, Engram attempts Gemini embeddings when a key is present: search can send queries, and `reindex` can send documents and fresh traces that need vectors. Cached query vectors are reused without repeat API calls, and read-only servers read the existing cache. To disable all Gemini requests from Engram, pass `--no-embed` to capture, reindex, search, and every MCP server launch. Tool results still go to your calling AI app, whose own settings govern what reaches its model.
+By default, Engram attempts Gemini embeddings when a key is present: search can send queries, and `reindex` can send documents and fresh traces that need vectors. Even with embeddings enabled, MCP `mem_context` defaults to `search: "auto"`, which skips external calls on some strong local matches; pass `search: "lexical"` for local matching only or `search: "hybrid"` to request semantic search when configured. Cached query vectors are reused without repeat API calls, and read-only servers read the existing cache. To block all embedding requests from Engram, pass `--no-embed` to capture, reindex, search, and every MCP server launch. Tool results still go to your calling AI app, whose own settings govern what reaches its model. External embedding calls are separate from the local MCP log described above.
 
 #### Start locally without embeddings
 Place the global `--no-embed` flag before the subcommand in CLI and MCP arguments. Word search, trigrams, spacing-insensitive matching, bilingual aliases, and link hops (`--hops`) all work offline with no API key.
@@ -226,8 +235,8 @@ Using another embedding provider requires replacing the Python adapter that conv
 
 Three templates help bring Engram into daily multi-agent use:
 
-- **Agent memory rules**: Add [memory rules](templates/agent-memory-rules.md) to your agents' instructions so they orient with `mem_context` at session start and persist durable facts with `mem_capture`.
-- **Daily consolidation (Dreaming)**: Assign [the daily Dreaming prompt](templates/dreaming-routine-prompt.md) to one designated writer and schedule it in your agent runner.
+- **Agent memory rules**: Add [memory rules](templates/agent-memory-rules.md) to your agents' instructions so they orient with `mem_context`, shortlist with `view: "summary"`, read records by `ids`, pass `next_cursor` as `cursor` to continue, and persist durable facts with `mem_capture` (linking canonical IDs in `entities` for updates).
+- **Daily consolidation (Dreaming)**: Assign [the daily Dreaming prompt](templates/dreaming-routine-prompt.md) to one designated writer and schedule it in your agent runner. The template covers `before`/`after` batch verification, preserving existing evidence, queueing high-stakes or uncertain records for confirmation, and running a preflight check when backups are configured.
 - **Restore-verified backups**: The [backup example](templates/backup-example.sh) targets three Git repositories under `ENGRAM_MEMORY_ROOT` (`personal`, `work`, and a trusted engine checkout `.engram`). Create an initial commit in each, commit all changes except fresh traces, set a separate `ENGRAM_BACKUP_ROOT`, and run the script. It verifies restored vaults in a temporary directory before publishing.
 
 Run the full test suite from the repository root as a regular user:
