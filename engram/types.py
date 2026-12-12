@@ -105,10 +105,10 @@ class TraceRecord:
     rel_path: str
     created_at: str
     actor: str
-    origin_tier: OriginTier
+    origin_tier: OriginTier | Literal["unknown"]
     kind: CaptureKind
     domain: str | None
-    stakes: Stakes
+    stakes: Stakes | Literal["unknown"]
     review_by: str | None
     entities: tuple[str, ...]
     text: str
@@ -135,6 +135,10 @@ class RecallHit:
     via_graph: bool = False
     source_chat: str | None = None
     occurred_on: str | None = None
+    superseded_by: str | None = None
+    actor: str | None = None
+    origin_tier: OriginTier | Literal["unknown"] | None = None
+    stakes: Stakes | Literal["unknown"] | None = None
 
 
 class SyncResult(TypedDict):

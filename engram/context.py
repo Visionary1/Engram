@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+import hashlib
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .index import _connect_ro, body_match_offset
+from ._timing import phase
+from .index import _ranking_time, TRACE_PARSER_STAMP, _connect_ro, body_match_offset, passage_terms
 from .types import VALID_CAPTURE_KINDS, VALID_MEMORY_KINDS, TraceRecord, ScanError
 from .vault import (
     _file_stamp,
@@ -24,25 +28,39 @@ if TYPE_CHECKING:
     from .mcp_server import EngramMCPServer
 
 DEFAULT_MAX_BYTES = 9000
+CURSOR_PATTERN = r"^[0-9a-f]{48}$"
 
 CONTEXT_PROPERTIES = {
     "query": {"type": "string", "minLength": 1},
-    "ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 10},
-    "orient": {"type": "boolean", "description": "Include orientation. Defaults on when query and ids are absent."},
+    "view": {"type": "string", "enum": ["detail", "summary"], "default": "detail",
+             "description": "summary returns short records. Read selected ids in detail for full evidence."},
+    "search": {"type": "string", "enum": ["auto", "hybrid", "lexical"], "default": "auto",
+               "description": "auto uses strong local matches first. hybrid requests semantic expansion. lexical stays local."},
+    "ids": {"type": "array", "description": "Known IDs (up to 10). Omit query for fast direct reads.", "items": {"type": "string", "minLength": 1}, "maxItems": 10},
+    "cursor": {"type": "string", "pattern": CURSOR_PATTERN,
+               "description": "Pass items[0].next_cursor unchanged to continue one detail ID. "
+                              "Repeat the same ids and include_history without query or orientation. "
+                              "Join body segments directly until next_cursor is absent. Restart if the record changes."},
+    "orient": {"type": "boolean", "description": "Use once per vault and topic. Omit on follow-up queries and ID reads unless refreshing the overview. Defaults on without query or ids."},
     "domain": {"type": "string", "minLength": 1},
     "kind": {"type": "string", "enum": sorted(VALID_MEMORY_KINDS | VALID_CAPTURE_KINDS | {"lens"})},
     "include_atlas": {"type": "boolean", "default": False},
-    "include_fresh": {"type": "boolean", "default": True, "description": "List recent traces in orientation."},
+    "include_fresh": {"type": "boolean", "default": True, "description": "List recent traces in orientation and explicit related_fresh_ids on direct memory reads."},
     "include_history": {"type": "boolean", "default": False},
     "hops": {"type": "integer", "minimum": 0, "maximum": 2, "default": 0},
     "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 8},
-    "max_bytes": {"type": "integer", "minimum": 2000, "maximum": 32000, "default": DEFAULT_MAX_BYTES},
+    "max_bytes": {"type": "integer", "minimum": 2000, "maximum": 32000, "default": DEFAULT_MAX_BYTES,
+                  "description": "2000 to 32000 bytes inclusive, default 9000. Omit unless needed."},
     "debug": {"type": "boolean", "default": False},
 }
 CONTEXT_TOOL = {
     "name": "mem_context",
     "description": "Orient to the vault, search by query, or read exact ids in one bounded response. "
-                   "Use orient=true to combine orientation with retrieval. Dormant material requires include_history.",
+                   "For known IDs use ids alone. max_bytes 2000 to 32000 (default 9000). "
+                   "Use view=summary to select records, then ids for detail. Use orient=true at session or topic start. Reuse the overview on follow-ups. "
+                   "Read related_fresh_ids for pending changes. A link, high stakes or direct origin alone does not imply approval. "
+                   "Dormant material requires include_history. For long bodies read one detail ID at a time "
+                   "and pass items[0].next_cursor as cursor on the next call.",
     "inputSchema": {"type": "object", "properties": CONTEXT_PROPERTIES, "additionalProperties": False},
 }
 
@@ -91,6 +109,12 @@ def validate_args(args: dict) -> None:
                 parts = target.split("/")
                 if any(not part or part.startswith(".") or "\\" in part or "\x00" in part for part in parts):
                     raise ValueError("Invalid memory ID")
+    if "cursor" in args:
+        if (len(args.get("ids", [])) != 1 or "query" in args or args.get("orient")
+                or args.get("view") == "summary"):
+            raise ValueError("cursor requires one detail ID without query or orientation")
+        if not re.fullmatch(CURSOR_PATTERN, args["cursor"]):
+            raise ValueError("Invalid cursor")
 
 
 class ItemReader:
@@ -108,7 +132,7 @@ class ItemReader:
         self.settled_complete = False
         self.errors = []
 
-    def trace(self, target: str) -> TraceRecord | None:
+    def fresh_records(self, target: str | None = None) -> Iterator[TraceRecord]:
         if self.trace_files is None:
             # An edited import can supersede even a generated file bearing the exact requested ID.
             # Probe only fresh metadata; unchanged unrelated files never need parsing.
@@ -120,7 +144,8 @@ class ItemReader:
                 with _connect_ro(self.root, self.server.index.db_path) as conn:
                     rows = conn.execute("SELECT rel_path, stamp, record_id FROM file_manifest "
                                         "WHERE rel_path GLOB 'traces/fresh/*'")
-                    self.trace_manifest = {path: (stamp, item_id) for path, stamp, item_id in rows}
+                    self.trace_manifest = {path: (stamp.removeprefix(TRACE_PARSER_STAMP), item_id)
+                                           for path, stamp, item_id in rows if stamp.startswith(TRACE_PARSER_STAMP)}
             except (OSError, sqlite3.Error):
                 pass  # Cold vault or unavailable cache. Canonical JSON still resolves imported IDs.
 
@@ -128,7 +153,7 @@ class ItemReader:
             rel = path.as_posix()
             stamp = self.trace_files[path]
             known = self.trace_manifest.get(rel)
-            if known and known[0] == stamp and known[1] != target:
+            if target is not None and known and known[0] == stamp and known[1] != target:
                 continue
             if rel not in self.loaded:
                 record, error = load_index_file(self.root, rel, expected_stamp=stamp)
@@ -137,8 +162,13 @@ class ItemReader:
                     self.errors.append(error)
                 self.loaded[rel] = record if isinstance(record, TraceRecord) else None
             record = self.loaded[rel]
-            if record and record.trace_id == target:
-                return record
+            if record and (target is None or record.trace_id == target):
+                yield record
+
+    def trace(self, target: str) -> TraceRecord | None:
+        current = next(self.fresh_records(target), None)
+        if current is not None:
+            return current
         if self.history and is_valid_source_trace_id(target):
             if not self.fresh_complete:
                 raise OSError("Fresh trace scan incomplete")
@@ -180,6 +210,8 @@ class ItemReader:
                 body = (body + "\n\n" + memory.history_body).strip()
             return {"id": memory.id, "source_type": "memory", "title": memory.title, "kind": memory.kind,
                     "domain": memory.domain, "updated": memory.updated, "summary": memory.summary, "body": body,
+                    "review_by": memory.review_by, "status": memory.status,
+                    **({"superseded_by": memory.superseded_by} if memory.superseded_by else {}),
                     **({"occurred_on": memory.occurred_on} if memory.occurred_on else {}),
                     **({"source_trace_ids": list(memory.source_trace_ids)} if memory.source_trace_ids else {}),
                     **({"source_chat": memory.source_chat} if memory.source_chat is not None else {})}
@@ -193,6 +225,7 @@ class ItemReader:
         if cap:
             return {"id": target, "source_type": "trace", "kind": cap.kind, "domain": cap.domain,
                     "updated": cap.created_at, "actor": cap.actor, "body": cap.text,
+                    "origin_tier": cap.origin_tier, "stakes": cap.stakes, "review_by": cap.review_by,
                     **({"source_chat": cap.source_chat} if cap.source_chat is not None else {})}
         if self.history and not target.startswith(("dormant/", ".")):
             memory = self.document("dormant/" + target)
@@ -315,8 +348,10 @@ def _orientation(budget: Budget, source: dict, ceiling: int) -> None:
         orient["atlas_truncated"] = True
     remaining = ceiling - budget.size()
     if source.get("fresh_recent"):
+        # Allow one complete provenance row up to half the remaining orientation budget.
+        first = _row_demand(source["fresh_recent"][:1], remaining // 2)
         reserve = _orientation_reserve(source, ("workflows", "domains", "lenses"), ("compass", "atlas"),
-                                       remaining - remaining // 3)
+                                       remaining - max(first, remaining // 3))
         bound = ceiling - reserve
         for row in source["fresh_recent"]:
             if not budget.append(orient["fresh_recent"], row, bound):
@@ -340,7 +375,7 @@ def _orientation(budget: Budget, source: dict, ceiling: int) -> None:
 def _compact_items(budget: Budget, rows: list[dict], *, debug: bool = False) -> list[dict]:
     complete = []
     for row in rows:
-        item = {k: (v[:180] if isinstance(v, str) and k not in {"id", "body", "source_chat"} else v)
+        item = {k: (v[:180] if k in {"title", "summary", "snippet", "error"} else v)
                 for k, v in row.items() if k != "snippet" or "body" not in row or debug}
         if any(item[k] != row[k] for k in item):
             budget.out["truncated"] = True
@@ -349,7 +384,7 @@ def _compact_items(budget: Budget, rows: list[dict], *, debug: bool = False) -> 
 
 
 def _items(budget: Budget, rows: list[dict], key: str, ceiling: int, *,
-           search_terms: tuple[str, ...] = ()):
+           search_terms: tuple[str, ...] = (), query: str = ""):
     # Temporary truncation markers need no reservation when every row fits as-is.
     room = ceiling - budget.size()
     if room >= 0 and _row_demand(rows, room + 1) <= room:
@@ -366,11 +401,27 @@ def _items(budget: Budget, rows: list[dict], key: str, ceiling: int, *,
                        max(0, ceiling - budget.size()) // 3) if body_count else 0
     for row in rows:
         compact = {k: v for k, v in row.items() if k != "body"}
+        if (key == "hits" and "body" not in row and "snippet" in row and "signals" not in row
+                and row.get("summary") and budget.size() + _wire_bytes(compact) + 1 > ceiling - body_reserve):
+            compact.pop("snippet")
+            compact["snippet_omitted"] = True
+            budget.out["truncated"] = True
         sources = compact.get("source_trace_ids")
         if sources:
             compact.update(source_trace_ids=[], source_trace_ids_omitted=len(sources))
         if "body" in row:
             compact.update(body="", body_truncated=True)
+            if "next_cursor" in row:
+                # Give body text room to advance before repeating a long title or summary.
+                room = ceiling - budget.size()
+                for field in ("summary", "title"):
+                    if _wire_bytes(compact) <= room - body_reserve:
+                        break
+                    if field in compact and _wire_bytes(compact[field]) > _wire_bytes(True) + len("_omitted"):
+                        del compact[field]
+                        compact[field + "_omitted"] = True
+                        budget.out["truncated"] = True
+                body_reserve = min(body_reserve, max(0, room - _wire_bytes(compact)))
         if not budget.append(out, compact, ceiling - body_reserve):
             break
         if sources:
@@ -404,7 +455,62 @@ def _items(budget: Budget, rows: list[dict], key: str, ceiling: int, *,
     for i, (item, body) in enumerate(ordered):
         size = budget.size()
         share = max(0, ceiling - size) // (len(ordered) - i)
-        budget.text(item, "body", body, size + share, search_terms=search_terms)
+        budget.text(item, "body", body, size + share, search_terms=passage_terms(query, search_terms, body))
+
+
+def _detail_page(budget: Budget, item: dict, target: str, history: bool, cursor: str | None) -> None:
+    """Page the canonical body by Unicode character, accounting for both JSON layers."""
+    if "body" not in item:
+        raise ValueError("Cannot resume cursor. Read the ID again.")
+    body = item["body"]
+    room = budget.maximum - budget.size()
+    if not cursor and _row_demand([item], room + 1) <= room:
+        budget.out["items"] = [item]
+        return
+
+    metadata = {k: v for k, v in item.items() if k != "body"}
+    record = hashlib.blake2b(digest_size=16)
+    record.update(compact_json([target, history, metadata]).encode())
+    record.update(body.encode("utf-8", "surrogatepass"))
+
+    def token(offset: int) -> str:
+        position = offset.to_bytes(8, "big")
+        checksum = record.copy()
+        checksum.update(position)
+        return (position + checksum.digest()).hex()
+
+    start = 0
+    if cursor:
+        start = int(cursor[:16], 16)
+        if not 0 < start < len(body) or token(start) != cursor:
+            raise ValueError("Invalid or stale cursor. Read the ID again.")
+    segment = body[start:start + budget.maximum]
+    row = dict(metadata, body=segment)
+    if cursor and _row_demand([row], room + 1) <= room:
+        budget.out["items"] = [row]
+        return
+    # A fixed-width placeholder costs exactly as much as the final cursor.
+    row["next_cursor"] = token(start)
+    _items(budget, [row], "items", budget.maximum)
+    if not budget.out["items"]:
+        raise ValueError("Insufficient max_bytes for item metadata. Increase max_bytes.")
+    page = budget.out["items"][0]
+    end = start + len(page.get("body", ""))
+    if end == len(body):
+        del page["next_cursor"]
+    elif end == start:
+        raise ValueError("Insufficient max_bytes for body continuation. Increase max_bytes.")
+    else:
+        page["next_cursor"] = token(end)
+
+
+def _summary(row: dict) -> dict:
+    if "error" in row:
+        return row
+    result = {k: v for k, v in row.items() if k not in {"body", "snippet"}}
+    if not result.get("summary"):
+        result["summary"] = (row.get("body") or row.get("snippet") or "")[:180]
+    return result
 
 
 def build_context(server: EngramMCPServer, args: dict, *, request_id: Any) -> dict:
@@ -424,7 +530,8 @@ def build_context(server: EngramMCPServer, args: dict, *, request_id: Any) -> di
     errors = []
     orientation = None
     if want_orient:
-        orientation = server._orient(args, fresh_recent=args.get("include_fresh", True))
+        with phase("orient"):
+            orientation = server._orient(args, fresh_recent=args.get("include_fresh", True))
         errors.extend(orientation["scan_errors"])
 
     hits = []
@@ -438,7 +545,7 @@ def build_context(server: EngramMCPServer, args: dict, *, request_id: Any) -> di
         for hit in recall["hits"]:
             row = {k: hit[k] for k in ("id", "source_type", "title", "summary", "domain", "kind",
                                        "updated", "review_by", "snippet")}
-            for optional in ("source_chat", "occurred_on"):
+            for optional in ("source_chat", "occurred_on", "status", "superseded_by", "actor", "origin_tier", "stakes"):
                 if optional in hit:
                     row[optional] = hit[optional]
             if "body" in hit:
@@ -454,7 +561,23 @@ def build_context(server: EngramMCPServer, args: dict, *, request_id: Any) -> di
             except (OSError, ValueError) as exc:
                 return {"id": target, "error": f"{type(exc).__name__}: {exc}"}
 
-        items = [read(target) for target in ids]
+        with phase("ids"):
+            items = [read(target) for target in ids]
+            docs = [row for row in items if row.get("status") == "active"]
+            if docs and args.get("include_fresh", True):
+                current = {}
+                for trace in reader.fresh_records():
+                    current.setdefault(trace.trace_id, trace)
+                ordered = sorted(current.values(), key=lambda t: (_ranking_time(t.created_at), t.trace_id), reverse=True)
+                for doc in docs:
+                    links = [t.trace_id for t in ordered if doc["id"] in t.entities]
+                    if links:
+                        visible = [key for key in links
+                                   if is_valid_source_trace_id(key) and _wire_bytes(key) <= 140][:3]
+                        doc["related_fresh_ids"] = visible
+                        if len(links) > len(visible):
+                            doc["related_fresh_ids_omitted"] = len(links) - len(visible)
+                            out["truncated"] = True
         errors.extend({"code": e.code, "path": e.path, "detail": e.detail} for e in reader.errors)
 
     if errors:
@@ -467,21 +590,29 @@ def build_context(server: EngramMCPServer, args: dict, *, request_id: Any) -> di
             seen.add(identity)
             if not budget.append(out["scan_errors"], error, budget.maximum // 3):
                 break
+    if args.get("view") == "summary":
+        out["view"] = "summary"
+        items = [_summary(row) for row in items]
+        hits = [_summary(row) for row in hits]
     items = _compact_items(budget, items)
     hits = _compact_items(budget, hits, debug=args.get("debug", False))
     if orientation is not None:
         limit = max(0, budget.maximum - budget.size())
-        reserve = _row_demand(items, limit - limit // 2)
-        reserve += _row_demand(hits, limit - limit // 2 - reserve)
+        # Leave more room for evidence on combined calls with a large orientation.
+        capacity = limit * 2 // 3 if limit >= 3000 and not args.get("include_atlas") else limit - limit // 2
+        reserve = _row_demand(items, capacity)
+        reserve += _row_demand(hits, capacity - reserve)
         _orientation(budget, orientation, budget.maximum - reserve)
-    if items:
+    if ("cursor" in args or (len(items) == 1 and "body" in items[0] and not query and not want_orient)):
+        _detail_page(budget, items[0], ids[0], reader.history, args.get("cursor"))
+    elif items:
         limit = max(0, budget.maximum - budget.size())
         reserve = _row_demand(hits, limit - limit * 2 // 3)
         share = budget.maximum - reserve
         _items(budget, items, "items", share)
     if hits:
         _items(budget, hits, "hits", budget.maximum,
-               search_terms=recall["inline_search_terms"])
+               search_terms=recall["inline_search_terms"], query=query)
     if budget.size() > budget.maximum:
         # An exceptionally long transport ID can leave too little room for even section metadata.
         return {"truncated": True}

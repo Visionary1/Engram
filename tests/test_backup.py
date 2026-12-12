@@ -41,6 +41,26 @@ class BackupTests(unittest.TestCase):
     def publish(self):
         return backup.create_backup(self.root, self.repos)
 
+    def test_dirty_engine_blocks_the_next_snapshot_even_with_a_good_previous_one(self):
+        self.publish()
+        self.assertIsNone(backup.preflight_error(self.repos))
+        (self.repos["engram-engine"] / "uncommitted.py").write_text("pass")
+        self.assertIn("engram-engine", backup.preflight_error(self.repos))
+        self.assertIsNone(backup.backup_health(self.root, dt.datetime.now(dt.timezone.utc))["backup_error"])
+        stream = io.StringIO()
+        with patch.object(gate, "BACKUP_ROOT", self.root), contextlib.redirect_stdout(stream):
+            gate.check_vault(self.repos["personal"], backup_repos=self.repos)
+        result = json.loads(stream.getvalue())
+        self.assertTrue(result["wakeAgent"])
+        self.assertIn("engram-engine", result["backup_preflight_error"])
+
+    def test_preflight_keeps_other_vault_paths_private(self):
+        path = self.fresh.with_name("private-client-123.json")
+        path.symlink_to(self.fresh)
+        error = backup.preflight_error(self.repos)
+        self.assertTrue(error)
+        self.assertNotIn("private-client", error)
+
     def test_previous_generation_survives_publication_and_restore_failures(self):
         first = self.publish()
         pointer = self.root / backup.CURRENT

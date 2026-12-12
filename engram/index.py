@@ -16,11 +16,13 @@ import stat
 import unicodedata
 import uuid
 from bisect import bisect_left
+from itertools import groupby
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, replace
 from threading import Lock
 from pathlib import Path
 
+from ._timing import cache_source, phase
 from ._sqlite_io import index_stamps
 from ._sqlite_worker import request as _sqlite_io
 from .embeddings import EmbeddingError, GeminiEmbedder, dot_product
@@ -43,6 +45,7 @@ from .vault import (
 TOKEN_RE = re.compile(r"[0-9A-Za-z가-힣_]+")
 COMPACT_SEP_RE = re.compile(r"[^0-9A-Za-z가-힣]+")
 SCHEMA_VERSION = "7"
+TRACE_PARSER_STAMP = "origin-v2:"
 RRF_K = 40.0
 _FLOAT_ITEMSIZE = array.array("f").itemsize
 
@@ -193,6 +196,8 @@ def _capture_covered_by_fresh(
     review_by: str | None,
     entities: tuple[str, ...],
 ) -> bool:
+    if existing.origin_tier == "unknown" or existing.stakes == "unknown":
+        return False
     if existing.origin_tier == "radar" and origin_tier == "direct":
         return False
     if existing.kind != kind:
@@ -868,7 +873,45 @@ def _expand_alias_terms(
     return tuple(dict.fromkeys(matched_siblings))[:8]
 
 
+_PASSAGE_ENDINGS = ("에는", "에도", "하도록", "합니다", "하세요", "할까", "하는",
+                    "했다", "한다", "해요", "해", "함", *_KO_PARTICLES)
+
+
+def _passage_stem(token: str) -> str:
+    if not token.isascii():
+        for ending in _PASSAGE_ENDINGS:
+            if len(token) >= len(ending) + 2 and token.endswith(ending):
+                return token[:-len(ending)]
+    return token
+
+
+def passage_terms(query: str, terms: tuple[str, ...], body: str) -> tuple[str, ...]:
+    """Prefer literal matches in multi-term questions, keeping alias-only passages eligible."""
+    primary = tuple(dict.fromkeys(TOKEN_RE.findall(_nfc(query).lower())))
+    if len(primary) >= 3 and len(terms) > len(primary):
+        normalized = _nfc(body).lower()
+        if any(t in normalized for t in primary if len(t) >= 2):
+            terms = primary
+    return tuple(dict.fromkeys((*terms, *map(_passage_stem, primary))))
+
+
 def _first_term_position(text: str, terms: tuple[str, ...]) -> int:
+    # Prefer a passage with several distinct terms over the first generic word.
+    keywords = [t for t in terms[:16] if len(t) >= 2]
+    if len(keywords) >= 2:
+        weights = {t: min(len(t), 6) / max(1, text.count(t)) for t in keywords}
+        best = (0, 0)
+        for term in keywords:
+            pos = text.find(term)
+            for _ in range(8):
+                if pos < 0:
+                    break
+                region = text[max(0, pos - 55):pos + 150]
+                score = weights[term] + sum(weight for t, weight in weights.items() if t in region)
+                best = max(best, (score, -pos))
+                pos = text.find(term, pos + len(term))
+        if best[0]:
+            return -best[1]
     for term in terms:
         pos = text.find(term)
         if pos >= 0:
@@ -1028,6 +1071,27 @@ def _overlay_matches(conn, table, query, overlay, items, alias, key, filters, pa
     return [{key: item_id, "score": scores[item_id]} for item_id in ranked[:limit]]
 
 
+def _equal_ranks(rows):
+    start = 1
+    for _, group in groupby(rows, key=lambda row: row["score"]):
+        tied = list(group)
+        rank = start + (len(tied) - 1) / 2
+        for row in tied:
+            yield rank, row
+        start += len(tied)
+
+
+def _ranking_time(value: str | None) -> float:
+    try:
+        stamp = dt.datetime.fromisoformat((value or "").strip().replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=dt.timezone.utc)
+        return stamp.timestamp()
+    except (ValueError, OverflowError, OSError):
+        pass
+    return -math.inf
+
+
 def _fts_matches(conn: sqlite3.Connection, table: str, query: str, *, overlay=False,
                  filters: str = "", params=(), limit: int):
     items, alias, key = ("memories", "d", "id") if table.startswith("memories_") else ("traces", "c", "trace_id")
@@ -1049,7 +1113,9 @@ def _manifest(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
     version = conn.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
     if not version or version[0] != SCHEMA_VERSION:
         raise sqlite3.OperationalError("Index schema needs migration")
-    return {path: (stamp, record_id) for path, stamp, record_id in
+    return {path: ((stamp.removeprefix(TRACE_PARSER_STAMP) if stamp.startswith(TRACE_PARSER_STAMP)
+                    else "") if path.startswith("traces/fresh/") else stamp, record_id)
+            for path, stamp, record_id in
             conn.execute("SELECT rel_path, stamp, record_id FROM file_manifest")}
 
 
@@ -1246,7 +1312,8 @@ class EngramIndex:
                 self._upsert_trace(conn, record)
         conn.executemany("DELETE FROM file_manifest WHERE rel_path=?", ((p,) for p in changes.removed))
         conn.executemany("INSERT OR REPLACE INTO file_manifest VALUES (?, ?, ?)",
-                         ((p, changes.stamps[p], item_id) for p, item_id in changes.changed.items()))
+                         ((p, (TRACE_PARSER_STAMP if p.startswith("traces/fresh/") else "") + changes.stamps[p], item_id)
+                          for p, item_id in changes.changed.items()))
 
     def _sync_locked(self, *, force_rebuild: bool, embed_missing: bool):
         previous: dict[str, tuple[str, str]] = {}
@@ -1487,6 +1554,8 @@ class EngramIndex:
             vector = self._query_vectors.get(key)
             if vector is not None:
                 self._query_vectors.move_to_end(key)
+        if vector is not None:
+            cache_source("memory")
         if vector is None:
             try:
                 with _connect_ro(self.vault_path, self.db_path, live_wal=not self.read_only) as conn:
@@ -1497,7 +1566,11 @@ class EngramIndex:
             except (OSError, sqlite3.Error):
                 pass  # A missing, locked or pre-cache index can still serve a query.
             if vector is None:
-                vector = self.embedder.embed(normalized)
+                cache_source("miss")
+                with phase("embed"):
+                    vector = self.embedder.embed(normalized)
+            else:
+                cache_source("disk")
             with self._cache_lock:
                 self._query_vectors[key] = vector
                 self._query_vectors.move_to_end(key)
@@ -1733,17 +1806,17 @@ class EngramIndex:
             if cwq:
                 rows = _fts_matches(conn, "traces_fts_word", cwq, overlay=overlay,
                                     filters=cap_filter_sql, params=cap_filter_params, limit=20)
-                for rank, row in enumerate(rows, start=1):
+                for rank, row in _equal_ranks(rows):
                     add_signal(("trace", row["trace_id"]), "fts_word", 1.0 / (RRF_K + rank))
             if ctq:
                 rows = _fts_matches(conn, "traces_fts_tri", ctq, overlay=overlay,
                                     filters=cap_filter_sql, params=cap_filter_params, limit=20)
-                for rank, row in enumerate(rows, start=1):
+                for rank, row in _equal_ranks(rows):
                     add_signal(("trace", row["trace_id"]), "fts_tri", 0.85 / (RRF_K + rank))
             if ccq:
                 rows = _fts_matches(conn, "traces_fts_tri", ccq, overlay=overlay,
                                     filters=cap_filter_sql, params=cap_filter_params, limit=20)
-                for rank, row in enumerate(rows, start=1):
+                for rank, row in _equal_ranks(rows):
                     add_signal(("trace", row["trace_id"]), "fts_compact", 0.65 / (RRF_K + rank))
 
         run_memory_fts(query)
@@ -1844,9 +1917,86 @@ class EngramIndex:
                     if sim >= 0.25:
                         sem_ranked.append((sim, ("trace", cap_id)))
             sem_ranked.sort(key=lambda item: (-item[0], item[1]))
+            # Ranks alone discard the gap between the two best semantic matches.
+            # Bound the extra evidence to one vote and require lexical support.
+            if len(sem_ranked) >= 2:
+                best, top = sem_ranked[0]
+                runner = sem_ranked[1][0]
+                if top in scores and runner < best <= 1.0 and any(k.startswith("fts_") for k in signals[top]):
+                    separation = (best - runner) / (1.0 - runner)
+                    add_signal(top, "semantic_margin", separation * 1.35 / (RRF_K + 1))
             for rank, (sim, key) in enumerate(sem_ranked[:40], start=1):
                 add_signal(key, "semantic", 1.35 / (RRF_K + rank))
                 signals[key]["cosine"] = round(sim, 4)
+
+        # An exact path inside a longer question can identify a canonical document.
+        for token in dict.fromkeys(query.split()):
+            if "/" in token and token in memory_rows and token != query.strip():
+                add_signal(("memory", token), "explicit_id", 0.10)
+
+        # Inflected Korean words may miss all three FTS queries. Require distinct
+        # terms together in a snippet, even when FTS supplied no candidate.
+        tokens = tuple(map(_passage_stem, TOKEN_RE.findall(_nfc(q_raw_low))))
+        keywords = tuple(dict.fromkeys(t for t in tokens if len(t) >= 2))
+        if 2 <= len(keywords) <= 24:
+            short_pairs = {(a, b) for a, b in zip(tokens, tokens[1:])
+                           if len(a) == 1 and "가" <= a <= "힣" and len(b) >= 2}
+            korean = any(not t.isascii() for t in keywords)
+
+            def passage_matches(key, text):
+                if key not in scores:
+                    if not korean:
+                        return 0
+                    normalized = _nfc(text).lower()
+                    if sum(t in normalized for t in keywords) < 2:
+                        return 0
+                passage = _make_snippet(text, keywords).lower()
+                words = tuple(map(_passage_stem, TOKEN_RE.findall(passage)))
+                matches = len(set(keywords).intersection(words))
+                if matches >= 2:
+                    if key not in scores:
+                        add_signal(key, "stem_match", 1.0 / (RRF_K + 1))
+                    add_signal(key, "passage_match", min(0.032, 0.009 * matches))
+                    return matches
+                # A one-syllable modifier is evidence only in an adjacent phrase.
+                if matches == 1 and short_pairs.intersection(zip(words, words[1:])):
+                    return 1
+                return 0
+
+            if korean:
+                for memory_id, row in memory_rows.items():
+                    key = ("memory", memory_id)
+                    if key not in scores:
+                        body = row["active_body"]
+                        if include_history and row["history_body"]:
+                            body += "\n" + row["history_body"]
+                        passage_matches(key, body or row["summary"])
+
+            candidates = []
+            for cap_id, row in cap_rows.items():
+                key = ("trace", cap_id)
+                matches = passage_matches(key, row["text"])
+                if row["content_hash"] in vec_map:
+                    continue
+                if row["origin_tier"] != "direct" or row["stakes"] == "unknown" or not matches:
+                    continue
+                if matches == 1:
+                    if len(keywords) != 2 or "fts_compact" not in signals.get(key, {}):
+                        continue
+                elif matches * 3 < len(keywords) * 2:
+                    continue
+                decision = matches >= 2 and row["kind"] == "decision"
+                stamp = _ranking_time(row["created_at"]) if decision else -math.inf
+                candidates.append((matches, decision, scores[key], stamp, key))
+
+            # Give one strong direct trace at most the weight of one missing
+            # semantic vote. Keep the remaining slots open for canonical evidence.
+            if candidates and not any("explicit_id" in s or "exact_match" in s for s in signals.values()):
+                matches, decision, _, _, key = max(candidates)
+                if decision or q_vec is not None:
+                    if matches == 1:
+                        add_signal(key, "phrase_match", 0.009)
+                    add_signal(key, "direct_passage", 1.35 / (RRF_K + 1))
 
         via_graph_ids: set[str] = set()
         if hops:
@@ -1882,13 +2032,15 @@ class EngramIndex:
                         domain=row["domain"],
                         kind=row["kind"],
                         status=row["status"],
+                        superseded_by=row["superseded_by"],
                         updated=row["updated"],
                         occurred_on=event,
                         review_by=row["review_by"],
                         source_chat=row["source_chat"],
                         score=final_score,
                         signals=signals[(stype, item_id)],
-                        snippet=_make_snippet(basis or row["summary"], snippet_terms),
+                        snippet=_make_snippet(basis or row["summary"],
+                                              passage_terms(query, snippet_terms, basis or row["summary"])),
                         linked_ids=tuple(sorted(adj.get(item_id, ()))),
                         via_graph=item_id in via_graph_ids,
                     )
@@ -1905,20 +2057,27 @@ class EngramIndex:
                         domain=row["domain"] or "fresh",
                         kind=row["kind"],
                         status="fresh",
+                        actor=row["actor"],
+                        origin_tier=row["origin_tier"],
+                        stakes=row["stakes"],
                         updated=row["created_at"][:10],
                         review_by=row["review_by"],
                         source_chat=row["source_chat"],
                         score=final_score,
                         signals=signals[(stype, item_id)],
-                        snippet=_make_snippet(row["text"], snippet_terms),
+                        snippet=_make_snippet(row["text"], passage_terms(query, snippet_terms, row["text"])),
                         linked_ids=tuple(json.loads(row["entities_json"])),
                         via_graph=False,
                     )
                 )
 
         # Establish the last tie-break first, preserving descending score and date.
+        def order(hit: RecallHit):
+            stamp = cap_rows[hit.id]["created_at"] if hit.source_type == "trace" else hit.updated
+            return hit.score, _ranking_time(stamp)
+
         hits.sort(key=lambda h: (h.id, h.source_type))
-        hits.sort(key=lambda h: (h.score, h.updated), reverse=True)
+        hits.sort(key=order, reverse=True)
         bodies = []
         if inline_bodies:
             for hit in hits[:min(limit, 3)]:
@@ -1953,6 +2112,7 @@ class EngramIndex:
         hops: int = 0,
         limit: int = 8,
         inline_bodies: bool = False,
+        lexical_only: bool = False,
     ) -> RecallResult:
         validate_vault_path(self.vault_path, self.vault_path)
         hops = max(0, min(2, hops))
@@ -1961,18 +2121,20 @@ class EngramIndex:
         embed_error: str | None = None
         scan_errors: tuple[ScanError, ...] = ()
         if not self.read_only:
-            sync_info = self.sync(embed_missing=False)
+            with phase("sync"):
+                sync_info = self.sync(embed_missing=False)
             embed_error = sync_info["embed_error"]
             scan_errors = tuple(ScanError(**e) for e in sync_info["scan_errors"])
 
         q_vec: array.array | None = None
-        if self.embedder and self.embed_config.enabled and embed_error is None:
+        if not lexical_only and self.embedder and self.embed_config.enabled and embed_error is None:
             try:
-                q_vec = self._query_vector(query, persist=not scan_errors)
+                with phase("vector"):
+                    q_vec = self._query_vector(query, persist=not scan_errors)
             except EmbeddingError as exc:
                 embed_error = exc.reason
 
-        if not self.embed_config.enabled:
+        if lexical_only or not self.embed_config.enabled:
             search_mode = "lexical"
         elif q_vec is not None:
             search_mode = "hybrid"

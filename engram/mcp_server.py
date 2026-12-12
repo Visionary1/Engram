@@ -5,14 +5,17 @@ import json
 import re
 import sqlite3
 import sys
+import time
 from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from ._timing import cache_source, measurements, phase
 from .context import CONTEXT_TOOL, DEFAULT_MAX_BYTES, build_context, compact_json, normalize_item_id, tool_reply
-from .index import EngramIndex, _connect_ro, _manifest
-from .types import MODE_CAPABILITIES, TraceRecord, DocRecord, EmbedConfig, Mode, RecallHit, ScanError
+from .index import _ranking_time, TOKEN_RE, EngramIndex, _passage_stem, _connect_ro, _manifest
+from .telemetry import append_telemetry_if_enabled
+from .types import RecallResult, MODE_CAPABILITIES, TraceRecord, DocRecord, EmbedConfig, Mode, RecallHit, ScanError
 from .vault import (
     VaultBoundaryError,
     _file_stamp,
@@ -34,7 +37,7 @@ SERVER_VERSION = "0.1.0"
 
 def _record_dict(record: TraceRecord | RecallHit) -> dict[str, Any]:
     data = asdict(record)
-    for optional in ("source_chat", "occurred_on"):
+    for optional in ("source_chat", "occurred_on", "superseded_by", "actor", "origin_tier", "stakes"):
         if data.get(optional) is None:
             data.pop(optional, None)
     return data
@@ -64,7 +67,7 @@ def _tool_definitions(mode: Mode) -> list[dict[str, Any]]:
             "entities": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Optional related entity names, tickers, or memory IDs.",
+                "description": "For updates, include the exact ID of a known related memory. Other entity names and tickers are optional. Links do not imply approval.",
             },
             "review_by": {
                 "type": "string",
@@ -92,8 +95,10 @@ def _tool_definitions(mode: Mode) -> list[dict[str, Any]]:
         defs["mem_capture"] = {
             "name": "mem_capture",
             "description": (
-                "Append a fresh trace to traces/fresh/. Immediately searchable by all vault agents "
-                "and consolidated into canonical memories/lenses during Dreaming."
+                "Before replying, capture new durable corrections and confirmed changes within your permissions. "
+                "Skip one-offs and unchanged facts. Append a fresh trace to traces/fresh/. Immediately searchable by all vault agents "
+                "and consolidated during Dreaming. Put event dates in text, never pass occurred_on. "
+                "review_by is a review date. Allowed fields: " + ", ".join(sorted(props)) + "."
             ),
             "inputSchema": {
                 "type": "object",
@@ -178,6 +183,27 @@ def _filter_atlas_domain(atlas_text: str, domain: str) -> str:
     return "\n".join(out).strip()
 
 
+def _strong_local_match(query: str, terms: set[str], result: RecallResult) -> bool:
+    if result.scan_errors or not result.hits:
+        return False
+    first = result.hits[0]
+    if first.id == query:
+        return True
+    if len(terms) < 3 or len(terms) > 24:
+        return False
+    passage = " ".join((first.title, first.summary, first.snippet)).lower()
+    tokens = TOKEN_RE.findall(passage)
+    if first.source_type == "trace":
+        if first.origin_tier != "direct" or first.stakes != "normal":
+            return False
+        if "direct_passage" in first.signals:
+            stems = set(map(_passage_stem, terms))
+            if len(stems) >= 3 and stems.issubset(map(_passage_stem, tokens)):
+                return True
+    matches = len(terms.intersection(tokens))
+    return matches >= 3 and 2 * matches >= len(terms)
+
+
 class EngramMCPServer:
     def __init__(
         self,
@@ -211,6 +237,8 @@ class EngramMCPServer:
             elif key != "force":
                 allowed = ", ".join(sorted(string_keys | {"entities", "force"}))
                 hint = "" if self.spec.allow_high_stakes else " This mode records all traces with normal stakes."
+                if key == "occurred_on":
+                    hint += " Put the event date in text. review_by is only for a future review."
                 raise ValueError(f"Unknown capture argument: {key}. Allowed: {allowed}.{hint}")
         return self.capture(args)
 
@@ -255,6 +283,13 @@ class EngramMCPServer:
             if include_atlas:
                 returned_atlas = _filter_atlas_domain(atlas_text, str(domain)) if domain else atlas_text
             fresh, scan_errors = scan_traces_with_errors(self.vault_path)
+            by_id = {}
+            for trace in fresh:
+                if trace.trace_id in by_id:
+                    scan_errors.append(ScanError(path=trace.rel_path, code="DUPLICATE_TRACE_ID",
+                                                 detail="Multiple fresh records share an ID"))
+                by_id[trace.trace_id] = trace
+            fresh = list(by_id.values())
             out: dict[str, Any] = {
                 "vault": self.vault_path.name,
                 "mode": self.mode,
@@ -267,9 +302,10 @@ class EngramMCPServer:
                 "atlas": returned_atlas,
             }
             if fresh_recent:
-                recent = sorted(fresh, key=lambda c: (c.created_at, c.trace_id), reverse=True)[:15]
+                recent = sorted(fresh, key=lambda c: (_ranking_time(c.created_at), c.trace_id), reverse=True)[:15]
                 out["fresh_recent"] = [
                     {"id": c.trace_id, "created_at": c.created_at[:10], "actor": c.actor,
+                     "origin_tier": c.origin_tier, "stakes": c.stakes, "review_by": c.review_by,
                      "kind": c.kind, "domain": c.domain, "summary": " ".join(c.text.split())[:100],
                      **({"source_chat": c.source_chat} if c.source_chat is not None else {})}
                     for c in recent
@@ -283,8 +319,7 @@ class EngramMCPServer:
         query = str(args.get("query") or "").strip()
         if not query:
             raise ValueError("query must not be empty")
-        res = self.index.recall(
-            query,
+        options = dict(
             domain=args.get("domain"),
             kind=args.get("kind"),
             include_history=_boolean_arg(args, "include_history"),
@@ -292,6 +327,16 @@ class EngramMCPServer:
             limit=int(args.get("limit", 8)),
             inline_bodies=inline_bodies,
         )
+        strategy = args.get("search", "auto")
+        terms = {t for t in TOKEN_RE.findall(query.lower()) if len(t) >= 2}
+        probe = (strategy == "auto" and self.index.embedder is not None and not options["hops"]
+                 and not options["include_history"] and (3 <= len(terms) <= 24 or "/" in query))
+        with phase("recall"):
+            res = self.index.recall(query, **options, lexical_only=probe or strategy == "lexical")
+            if probe and not _strong_local_match(query, terms, res):
+                res = self.index.recall(query, **options)
+            elif probe or strategy == "lexical":
+                cache_source("bypass")
         hits = [_record_dict(hit) for hit in res.hits]
         for hit, body in zip(hits, res.inline_bodies):
             hit["body"] = body
@@ -531,24 +576,44 @@ class EngramMCPServer:
             if not isinstance(tool_args, dict):
                 return {"jsonrpc": "2.0", "id": req_id,
                         "error": {"code": -32602, "message": "Expected object arguments"}}
+            t0 = time.perf_counter()
+            out: dict[str, Any] | None = None
+            error_type: str | None = None
+            ok = False
             try:
-                out = self.call_tool(tool_name, tool_args, request_id=req_id)
-                return tool_reply(req_id, out)
+                with measurements() as metrics:
+                    out = self.call_tool(tool_name, tool_args, request_id=req_id)
+                reply = tool_reply(req_id, out)
+                ok = True
             except Exception as exc:
-                message = f"{type(exc).__name__}: {exc}"
+                error_type = type(exc).__name__
+                err_msg = f"{error_type}: {exc}"
                 if tool_name == "mem_context":
                     maximum = tool_args.get("max_bytes", DEFAULT_MAX_BYTES)
                     if type(maximum) is not int or not 2000 <= maximum <= 32000:
                         maximum = DEFAULT_MAX_BYTES
-                    reply = tool_reply(req_id, {"error": message[:512]}, error=True)
-                    if len(compact_json(reply).encode()) + 1 <= maximum:
-                        return reply
-                    reply = tool_reply(req_id, {"error": "Context request exceeds the response budget"}, error=True)
-                    if len(compact_json(reply).encode()) + 1 <= maximum:
-                        return reply
-                    return {"jsonrpc": "2.0", "id": None,
-                            "error": {"code": -32600, "message": "Request ID exceeds the response budget"}}
-                return tool_reply(req_id, {"error": message}, error=True)
+                    reply = tool_reply(req_id, {"error": err_msg[:512]}, error=True)
+                    if len(compact_json(reply).encode()) + 1 > maximum:
+                        reply = tool_reply(req_id, {"error": "Context request exceeds the response budget"}, error=True)
+                        if len(compact_json(reply).encode()) + 1 > maximum:
+                            reply = {"jsonrpc": "2.0", "id": None,
+                                     "error": {"code": -32600, "message": "Request ID exceeds the response budget"}}
+                else:
+                    reply = tool_reply(req_id, {"error": err_msg}, error=True)
+            append_telemetry_if_enabled(
+                self.vault_path,
+                mode=self.mode,
+                default_actor=self.default_actor,
+                tool_name=tool_name,
+                tool_args=tool_args,
+                out=out,
+                reply=reply,
+                elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                ok=ok,
+                error_type=error_type,
+                metrics=metrics,
+            )
+            return reply
 
         if req_id is None:
             return None

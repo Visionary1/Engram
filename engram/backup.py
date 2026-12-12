@@ -114,6 +114,19 @@ def _snapshot(repos: dict[str, Path]) -> tuple[dict[str, str], dict[str, bytes]]
     return heads, fresh
 
 
+def preflight_error(repos: dict[str, Path]) -> str | None:
+    """Validate current backup inputs without staging or publishing a generation."""
+    try:
+        _snapshot(repos)
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        # A gate may inspect the other vault. Never forward paths or raw Git errors.
+        for name in DEFAULT_REPOS:
+            if str(exc) == f"Uncommitted changes outside the fresh traces directory: {name}":
+                return f"{name}: uncommitted changes"
+        return f"backup input unavailable ({type(exc).__name__})"
+    return None
+
+
 def _build(stage: Path, repos: dict[str, Path]) -> dict:
     for attempt in range(3):
         try:

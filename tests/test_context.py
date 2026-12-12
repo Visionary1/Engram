@@ -164,6 +164,7 @@ class ContextTests(unittest.TestCase):
         recent = orient["fresh_recent"]
         self.assertEqual([r["id"] for r in recent], [f"cap{i}" for i in range(19, 4, -1)])
         self.assertEqual(recent[0], {"id": "cap19", "created_at": "2026-01-19", "actor": "author",
+                                     "origin_tier": "unknown", "stakes": "unknown", "review_by": None,
                                      "kind": "fact", "domain": "work", "summary": "새 소식 둘째 줄"})
         self.assertNotIn("fresh_recent", self.context({"include_fresh": False})["orient"])
         self.assertNotIn("orient", self.context({"query": "새 소식"}))
@@ -372,3 +373,87 @@ class ContextTests(unittest.TestCase):
         self.assertIn("work/match", [r["id"] for r in out["related_candidates"]])
         hits = self.context({"query": "fresh capture"})["hits"]
         self.assertIn(out["trace_id"], [hit["id"] for hit in hits])
+
+    def test_followup_reuses_overview_and_review_can_request_it_again(self):
+        self.memory("needle", "needle " * 1700)
+        first = self.context({"query": "needle", "orient": True, "max_bytes": 2000})
+        self.assertIn("orient", first)
+        self.assertTrue(first["truncated"])
+        with patch.object(self.ro, "_orient", wraps=self.ro._orient) as overview:
+            follow = self.context({"query": "needle"})
+            self.assertNotIn("orient", follow)
+            with patch.object(self.ro, "recall", side_effect=AssertionError("unexpected search")):
+                item = self.context({"ids": [follow["hits"][0]["id"]], "max_bytes": 16000})
+                self.assertNotIn("orient", item)
+                self.assertEqual(item["items"][0]["id"], "work/needle")
+            overview.assert_not_called()
+            self.assertIn("orient", self.context({"query": "needle", "orient": True}))
+            overview.assert_called_once()
+
+    def test_schema_explains_boundaries_without_relaxing_validation(self):
+        for mode in ("rw", "ro", "capture"):
+            server = EngramMCPServer(self.root, mode=mode)
+            tools = server.handle_message({"id": 1, "method": "tools/list"})["result"]["tools"]
+            for n in ("2000", "32000"):
+                self.assertIn(n, tools[0]["description"])
+            for args in ({"view": "wrong"}, {"search": "slow"}, {"max_bytes": 1600}):
+                with self.assertRaises(ValueError):
+                    server.call_tool("mem_context", args)
+            if mode != "ro":
+                self.assertIn("occurred_on", tools[1]["description"])
+                self.assertNotIn("occurred_on", tools[1]["inputSchema"]["properties"])
+                with self.assertRaisesRegex(ValueError, "event date in text"):
+                    server.call_tool("mem_capture", {"text": "event", "occurred_on": "2030-01-01"})
+        self.assertEqual(list((self.root / "traces/fresh").iterdir()), [])
+
+    def test_summary_then_detail_retains_missing_ids_and_date(self):
+        self.memory("a", "needle " * 1800)
+        self.memory("b", "needle " * 1500)
+        self.capture_file("note", "fresh")
+        out, size = self.on_wire({"view": "summary", "ids": ["work/a", "work/b", "work/no", "fresh"]})
+        self.assertFalse(out["truncated"])
+        self.assertEqual(out["view"], "summary")
+        self.assertIn("error", out["items"][2])
+        self.assertIn("새 소식", out["items"][3]["summary"])
+        self.assertLess(size, 2000)
+        for row in self.context({"view": "summary", "query": "needle"})["hits"] + out["items"]:
+            self.assertNotIn("snippet", row)
+            self.assertNotIn("body", row)
+        full = self.context({"ids": ["work/a"], "max_bytes": 32000})
+        self.assertFalse(full["truncated"])
+        self.assertEqual(full["items"][0]["body"].count("needle"), 1800)
+
+    def test_auto_requires_local_evidence_and_respects_filters(self):
+        self.memory("a", "violet moon dust")
+        server = EngramMCPServer(self.root, mode="ro", embed_config=EmbedConfig())
+        from engram.embeddings import EmbeddingError
+        with patch.object(GeminiEmbedder, "embed", side_effect=EmbeddingError(None, "offline")) as embed:
+            def search(q, **kwargs):
+                return self.context({"query": q, **kwargs}, server=server)
+            self.assertEqual(search("work/a")["hits"][0]["id"], "work/a")
+            self.assertEqual(search("violet moon dust")["search_mode"], "lexical")
+            self.assertEqual(search("absent", search="lexical")["hits"], [])
+            embed.assert_not_called()
+            self.assertEqual(search("violet moon dust", domain="other")["hits"], [])
+            for params in ({"search": "hybrid"}, {"hops": 1}, {"include_history": True}):
+                self.assertEqual(search("violet moon dust", **params)["search_mode"], "lexical_fallback")
+            self.assertEqual(search("violet unknown unrelated")["search_mode"], "lexical_fallback")
+            self.assertEqual(embed.call_count, 5)
+
+    def test_specific_excerpt_and_embedded_id_respect_scope(self):
+        self.memory("a", "common " * 3000 + "rare location Friday" + " common" * 3000)
+        out, size = self.on_wire({"query": "common rare location", "max_bytes": 2000})
+        self.assertLessEqual(size, 2000)
+        self.assertIn("rare location Friday", out["hits"][0]["body"])
+        self.assertEqual(self.context({"query": "work/a explain"})["hits"][0]["id"], "work/a")
+        self.assertEqual(self.context({"query": "work/a explain", "domain": "other"})["hits"], [])
+
+    def test_long_query_preserves_alias_only_evidence(self):
+        path = self.root / "memories/work/report.md"
+        path.write_text('---\ntitle: report\naliases: ["IRIS", "아이리스"]\nsummary: tool\n---\n'
+                        + "무관한 기록 " * 1700 + "IRIS 만료일은 2028-07-01")
+        for query in ("아이리스 알려줘", "아이리스 일자 알려줘"):
+            out, size = self.on_wire({"query": query, "max_bytes": 2000, "debug": True})
+            self.assertLessEqual(size, 2000)
+            self.assertIn("2028-07-01", out["hits"][0]["body"])
+            self.assertIn("2028-07-01", out["hits"][0]["snippet"])

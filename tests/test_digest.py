@@ -202,7 +202,7 @@ class DigestTests(unittest.TestCase):
 
     def test_safe_compass_preserves_meaningful_text_and_intact_wikilinks(self):
         private = "/" + "Users/" + "example/Private Folder/Private File.md"
-        forbidden = "".join(map(chr, (0x2013, 0x2014, 0x00B7, 0x318D, 0x30FB, 0x007E)))
+        forbidden = "".join(map(chr, (0x2013, 0x2014, 0x00B7, 0x318D, 0x30FB)))
         self.source["compass"] = (f"- Focus [[area/w]] {private} [[lenses/m]]\n"
                                   f"- Read `{private}` before review\n"
                                   f"- Verify {forbidden} today\n"
@@ -214,6 +214,15 @@ class DigestTests(unittest.TestCase):
         for token in ("Private", "example", "Hidden", *forbidden):
             self.assertNotIn(token, out)
         self.assertEqual(build_digest(self.source, title="Report " + forbidden), out)
+
+    def test_static_map_is_stable_and_preserves_ranges(self):
+        self.source["compass"] = "## Active Focus\n- 1~3 days"
+        before = build_digest(self.source, include_fresh_count=False)
+        self.source["fresh_count"] = 200
+        self.assertEqual(before, build_digest(self.source, include_fresh_count=False))
+        self.assertIn("1~3 days", before)
+        self.assertNotIn("fresh traces", before)
+        self.assertIn("fresh traces: 200", build_digest(self.source))
 
     def test_only_active_focus_in_structured_compass_and_long_bullet_fits(self):
         self.source["compass"] = ("# Compass\n- Introductory note\n## Identity\n- Identity note\n"

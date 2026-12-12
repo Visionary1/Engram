@@ -11,7 +11,7 @@ _REFERENCE = re.compile(r"(\[\[[^\[\]\n]+\]\]|https?://[^\s<>\[\]]+)", re.IGNORE
 _HOME = r"(?:(?:file://)?[/](?:Users|home)[/]|" + chr(126) + r"[/])"
 _LOCAL_LINK = re.compile(r"!?\[([^\[\]]*)\]\(<?" + _HOME + r"(?:[^()\n]|\([^()\n]*\))*>?\)")
 _LOCAL_PATH = re.compile(r"(?P<quote>[`'\"])" + _HOME + r".*?(?P=quote)|" + _HOME + r".*")
-_PUNCTUATION = str.maketrans({c: "-" for c in (0x2013, 0x2014, 0x00B7, 0x318D, 0x30FB, 0x007E)})
+_PUNCTUATION = str.maketrans({c: "-" for c in (0x2013, 0x2014, 0x00B7, 0x318D, 0x30FB)})
 _URL_ESCAPES = {code: "".join(f"%{byte:02X}" for byte in chr(code).encode("utf-8")) for code in _PUNCTUATION}
 
 
@@ -90,7 +90,7 @@ def _shorten_text(text: str, maximum: int) -> str:
 
 
 def build_digest(orientation: dict, *, max_lines: int = 20, max_bytes: int = 1200,
-                 title: str = "Engram digest") -> str:
+                 title: str = "Engram digest", include_fresh_count: bool = True) -> str:
     """Return only complete lines and references. Each emitted LF consumes one byte."""
     if max_lines < 0 or max_bytes < 0:
         raise ValueError("Digest limits must be non-negative")
@@ -121,7 +121,9 @@ def build_digest(orientation: dict, *, max_lines: int = 20, max_bytes: int = 120
         if parts:
             add(label + ", ".join(parts))
 
-    counts = f"Active memories: {orientation['total_active_memories']}, fresh traces: {orientation['fresh_count']}"
+    counts = f"Active memories: {orientation['total_active_memories']}"
+    if include_fresh_count:
+        counts += f", fresh traces: {orientation['fresh_count']}"
     counts_size = len(counts.encode("utf-8")) + 1
     if remaining < counts_size:
         add(_safe_text(title))
