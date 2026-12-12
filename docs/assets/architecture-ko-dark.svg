@@ -1,120 +1,50 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 776" width="960" height="776" role="img" aria-labelledby="title-ko-dark desc-ko-dark" font-family="Arial, 'Apple SD Gothic Neo', 'Noto Sans CJK KR', 'Malgun Gothic', sans-serif">
-  <title id="title-ko-dark">Engram에서 여러 에이전트가 기억을 공유하는 방식</title>
-  <desc id="desc-ko-dark">에이전트가 남긴 새 기록은 정리 전에도 검색할 수 있습니다. 전담 작성자 한 명이 근거를 확인하고 정리 전후에 원본과 출처 연결을 검증합니다. 정본과 관련 새 기록을 함께 확인하고 긴 원문은 이어 읽을 수 있습니다. 선택형 백업은 복원 시험을 거칩니다.</desc>
-  <style>.mono { font-family: Menlo, Consolas, 'Liberation Mono', monospace; }</style>
-  <rect x="0.5" y="0.5" width="959" height="775" rx="18" fill="#0d1117" stroke="#384351"/>
-
-  <!-- Shared local memory -->
-  <path d="M30 49l18 -9 18 9-18 9Z" stroke="#0d1117" stroke-width="2" fill="#60d9af"/>
-  <path d="M30 41l18 -9 18 9-18 9Z" stroke="#0d1117" stroke-width="2" fill="#c6a7ff"/>
-  <path d="M30 33l18 -9 18 9-18 9Z" stroke="#0d1117" stroke-width="2" fill="#75baff"/>
-  <text x="78" y="50" fill="#f0f6fc" font-size="27" font-weight="700" text-anchor="start">Engram</text>
-  <path d="M196 27V54" fill="none" stroke="#384351" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="216" y="48" fill="#f0f6fc" font-size="21" font-weight="700" text-anchor="start">여러 에이전트가 기억을 공유하는 방식</text>
-  <path transform="translate(794 30) scale(0.86)" d="M3 4h18v13H3Z M12 17v3 M8 20h8" stroke="#bdc9d7" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-  <text x="821" y="46" fill="#bdc9d7" font-size="14" font-weight="600" text-anchor="start">로컬 우선</text>
-  <rect x="28" y="78" width="904" height="76" rx="12" fill="#222c38" stroke="#384351"/>
-  <path transform="translate(48 102) scale(1.14)" d="M15 19v-1a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v1 M12 6.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0 M16 3.5a3.5 3.5 0 0 1 0 6.5 M18 13.5a5 5 0 0 1 4 5.2" stroke="#f0f6fc" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-  <text x="90" y="109" fill="#f0f6fc" font-size="18" font-weight="700" text-anchor="start">여러 AI 에이전트</text>
-  <text x="90" y="133" fill="#bdc9d7" font-size="14" font-weight="400" text-anchor="start">OpenBot / Codex / Claude Desktop / Cursor</text>
-  <path d="M396 117H539 M403 111l-7 6 7 6 M532 111l7 6-7 6" fill="none" stroke="#8b9aab" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="416" y="104" width="103" height="26" rx="2" fill="#222c38" stroke="none"/>
-  <text x="467.5" y="122" fill="#bdc9d7" font-size="13" font-weight="600" text-anchor="middle" class="mono">MCP stdio</text>
-  <path transform="translate(556 102) scale(1.14)" d="M4 3h16q1 0 1 1v5q0 1-1 1H4q-1 0-1-1V4q0-1 1-1Z M4 14h16q1 0 1 1v5q0 1-1 1H4q-1 0-1-1v-5q0-1 1-1Z M7 6.5h1 M7 17.5h1" stroke="#f0f6fc" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-  <text x="596" y="109" fill="#f0f6fc" font-size="18" font-weight="700" text-anchor="start">MCP 서버</text>
-  <text x="596" y="133" fill="#bdc9d7" font-size="14" font-weight="400" text-anchor="start">역할별 접근 권한</text>
-  <rect x="762" y="103" width="40" height="26" rx="7" fill="#0f302c" stroke="none"/>
-  <text x="782" y="121" fill="#60d9af" font-size="13" font-weight="600" text-anchor="middle" class="mono">ro</text>
-  <rect x="808" y="103" width="76" height="26" rx="7" fill="#122c47" stroke="none"/>
-  <text x="846" y="121" fill="#75baff" font-size="13" font-weight="600" text-anchor="middle" class="mono">capture</text>
-  <rect x="890" y="103" width="34" height="26" rx="7" fill="#291f40" stroke="none"/>
-  <text x="907" y="121" fill="#c6a7ff" font-size="13" font-weight="600" text-anchor="middle" class="mono">rw</text>
-  <path d="M229 155V205" fill="none" stroke="#75baff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M-8 -5 0 0 -8 5Z" transform="translate(229 211) rotate(90)" fill="#75baff"/>
-  <path d="M731 211V161" fill="none" stroke="#60d9af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M-8 -5 0 0 -8 5Z" transform="translate(731 155) rotate(-90)" fill="#60d9af"/>
-  <rect x="162" y="169" width="134" height="27" rx="13" fill="#0d1117" stroke="#2b6299"/>
-  <text x="229" y="187" fill="#75baff" font-size="14" font-weight="700" text-anchor="middle" class="mono">mem_capture</text>
-  <rect x="664" y="169" width="134" height="27" rx="13" fill="#0d1117" stroke="#286959"/>
-  <text x="731" y="187" fill="#60d9af" font-size="14" font-weight="700" text-anchor="middle" class="mono">mem_context</text>
-
-  <!-- 1. Append one trace per capture -->
-  <rect x="28" y="212" width="402" height="114" rx="12" fill="#122c47" stroke="#2b6299"/>
-  <rect x="48" y="230" width="28" height="28" rx="8" fill="#75baff" stroke="none"/>
-  <text x="62" y="250" fill="#0d1117" font-size="16" font-weight="700" text-anchor="middle">1</text>
-  <text x="88" y="251" fill="#75baff" font-size="19" font-weight="700" text-anchor="start">새 기록 추가</text>
-  <path transform="translate(385 231) scale(1)" d="M5 2h10l5 5v15H5Z M14 2v6h6 M9 12h7 M9 16h5" stroke="#75baff" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-  <text x="48" y="280" fill="#f0f6fc" font-size="15" font-weight="400" text-anchor="start">새 기록은 각각 별도 JSON 파일에 저장해요.</text>
-  <text x="48" y="305" fill="#75baff" font-size="14" font-weight="500" text-anchor="start" class="mono">traces/fresh/*.json</text>
-  <path d="M431 269H524" fill="none" stroke="#75baff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M-8 -5 0 0 -8 5Z" transform="translate(529 269) rotate(0)" fill="#75baff"/>
-  <text x="480" y="257" fill="#75baff" font-size="13" font-weight="700" text-anchor="middle">즉시 색인</text>
-
-  <!-- 2. Search and direct reads -->
-  <rect x="530" y="212" width="402" height="446" rx="12" fill="#161d26" stroke="#286959"/>
-  <path d="M542 212.6H920Q931.4 212.6 931.4 224V270H530.6V224Q530.6 212.6 542 212.6Z" fill="#0f302c"/>
-  <rect x="550" y="228" width="28" height="28" rx="8" fill="#60d9af" stroke="none"/>
-  <text x="564" y="248" fill="#0d1117" font-size="16" font-weight="700" text-anchor="middle">2</text>
-  <text x="590" y="249" fill="#60d9af" font-size="19" font-weight="700" text-anchor="start">정본과 새 기록 검색</text>
-  <path transform="translate(889 230) scale(1)" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6" stroke="#60d9af" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-  <path transform="translate(550 288) scale(0.92)" d="M3 6c0-5 18-5 18 0S3 11 3 6v12c0 5 18 5 18 0V6 M3 12c0 5 18 5 18 0" stroke="#60d9af" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-  <text x="583" y="305" fill="#f0f6fc" font-size="16" font-weight="700" text-anchor="start">SQLite 검색 색인</text>
-  <text x="909" y="305" fill="#bdc9d7" font-size="14" font-weight="500" text-anchor="end" class="mono">v7</text>
-  <text x="550" y="333" fill="#bdc9d7" font-size="15" font-weight="400" text-anchor="start">야간 정리 전에도 단어와 구절로 찾을 수 있어요.</text>
-  <text x="550" y="358" fill="#bdc9d7" font-size="15" font-weight="400" text-anchor="start">자동 검색은 로컬에서 충분한 근거를 찾으면</text>
-  <text x="550" y="380" fill="#bdc9d7" font-size="15" font-weight="400" text-anchor="start">Gemini 호출을 생략할 수 있어요.</text>
-  <rect x="550" y="396" width="362" height="32" rx="7" fill="#0f302c" stroke="none"/>
-  <text x="731" y="417" fill="#60d9af" font-size="14" font-weight="600" text-anchor="middle">임베딩 요청 끄기  --no-embed</text>
-  <path d="M550 447H912" fill="none" stroke="#384351" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path transform="translate(550 465) scale(0.94)" d="M9 14a5 5 0 0 0 7.5.5l4-4a5 5 0 0 0-7-7l-2 2 M15 10a5 5 0 0 0-7.5-.5l-4 4a5 5 0 0 0 7 7l2-2" stroke="#60d9af" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-  <text x="583" y="482" fill="#f0f6fc" font-size="16" font-weight="700" text-anchor="start">정본에 연결된 새 기록 확인</text>
-  <text x="550" y="509" fill="#bdc9d7" font-size="15" font-weight="400" text-anchor="start">활성 정본을 ID로 열면 연결된 새 기록의 ID가</text>
-  <text x="550" y="531" fill="#bdc9d7" font-size="15" font-weight="400" text-anchor="start">최대 3개까지 보여요.</text>
-  <path transform="translate(550 552) scale(0.94)" d="M12 6c-2-2-6-3-10-2v15c4-1 8 0 10 2 2-2 6-3 10-2V4c-4-1-8 0-10 2v15" stroke="#60d9af" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-  <text x="583" y="569" fill="#f0f6fc" font-size="16" font-weight="700" text-anchor="start">요약에서 원문으로</text>
-  <text x="550" y="596" fill="#bdc9d7" font-size="14.5" font-weight="400" text-anchor="start">요약으로 고르고 긴 원문은 한 건씩 이어 읽어요.</text>
-  <text x="550" y="633" fill="#60d9af" font-size="14" font-weight="600" text-anchor="start">기본 9,000바이트</text>
-  <text x="813" y="633" fill="#60d9af" font-size="13" font-weight="600" text-anchor="end" class="mono">next_cursor</text>
-  <path d="M823 628h19m-5 -4 5 4-5 4" fill="none" stroke="#60d9af" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="854" y="633" fill="#60d9af" font-size="13" font-weight="600" text-anchor="start" class="mono">cursor</text>
-
-  <!-- 3. Review, consolidate and retain evidence -->
-  <path d="M229 327V360" fill="none" stroke="#c6a7ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M-8 -5 0 0 -8 5Z" transform="translate(229 365) rotate(90)" fill="#c6a7ff"/>
-  <rect x="28" y="366" width="402" height="160" rx="12" fill="#291f40" stroke="#5e498a"/>
-  <rect x="48" y="383" width="28" height="28" rx="8" fill="#c6a7ff" stroke="none"/>
-  <text x="62" y="403" fill="#0d1117" font-size="16" font-weight="700" text-anchor="middle">3</text>
-  <text x="88" y="404" fill="#c6a7ff" font-size="19" font-weight="700" text-anchor="start">전담 작성자의 야간 정리</text>
-  <path transform="translate(385 385) scale(1)" d="M21 14a9 9 0 0 1-11-11 9.2 9.2 0 1 0 11 11Z" stroke="#c6a7ff" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-  <text x="48" y="434" fill="#f0f6fc" font-size="15" font-weight="400" text-anchor="start">정리 전후에 원기록과 출처 링크를 대조해요.</text>
-  <text x="48" y="459" fill="#f0f6fc" font-size="15" font-weight="400" text-anchor="start">근거가 충돌하거나 위험이 큰 기록은</text>
-  <text x="48" y="481" fill="#f0f6fc" font-size="15" font-weight="400" text-anchor="start">확인 대기 목록에 남겨요.</text>
-  <text x="48" y="510" fill="#c6a7ff" font-size="14" font-weight="600" text-anchor="start" class="mono">Dreaming</text>
-  <path d="M229 527V556" fill="none" stroke="#c6a7ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M-8 -5 0 0 -8 5Z" transform="translate(229 561) rotate(90)" fill="#c6a7ff"/>
-  <rect x="28" y="562" width="402" height="96" rx="12" fill="#161d26" stroke="#5e498a"/>
-  <path transform="translate(48 577) scale(0.94)" d="M6 7v10 M6 17c0-8 12-3 12-10 M8.5 4.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M20.5 4.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M8.5 19.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0" stroke="#c6a7ff" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-  <text x="80" y="595" fill="#f0f6fc" font-size="16" font-weight="700" text-anchor="start">Git에 정본과 원기록 보관</text>
-  <text x="48" y="620" fill="#bdc9d7" font-size="14" font-weight="600" text-anchor="start">정본</text>
-  <text x="409" y="620" fill="#bdc9d7" font-size="13" font-weight="500" text-anchor="end" class="mono">memories/   lenses/</text>
-  <text x="48" y="642" fill="#bdc9d7" font-size="14" font-weight="600" text-anchor="start">정리한 원기록</text>
-  <text x="409" y="642" fill="#bdc9d7" font-size="13" font-weight="500" text-anchor="end" class="mono">traces/settled/</text>
-  <path d="M431 610H471Q480 610 480 601V318Q480 309 489 309H524" fill="none" stroke="#60d9af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M-8 -5 0 0 -8 5Z" transform="translate(529 309) rotate(0)" fill="#60d9af"/>
-  <rect x="440" y="443" width="80" height="48" rx="2" fill="#0d1117" stroke="none"/>
-  <text x="480" y="463" fill="#60d9af" font-size="13" font-weight="700" text-anchor="middle">정본</text>
-  <text x="480" y="481" fill="#60d9af" font-size="13" font-weight="700" text-anchor="middle">동기화</text>
-
-  <!-- Optional restore-verified backup -->
-  <rect x="28" y="684" width="904" height="66" rx="12" fill="#222c38" stroke="#384351"/>
-  <path transform="translate(47 704) scale(1.05)" d="M12 2 3.5 5v6c0 5 4 9.2 8.5 11 4.5-1.8 8.5-6 8.5-11V5Z M8 11.6l2.6 2.6L16 8.8" stroke="#f0f6fc" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-  <text x="84" y="723" fill="#f0f6fc" font-size="16" font-weight="700" text-anchor="start">백업 검증 (선택)</text>
-  <path d="M248 698V736" fill="none" stroke="#384351" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="327" y="723" fill="#f0f6fc" font-size="15" font-weight="600" text-anchor="middle">입력 사전 검사</text>
-  <text x="482" y="723" fill="#f0f6fc" font-size="15" font-weight="600" text-anchor="middle">백업 생성</text>
-  <text x="654" y="723" fill="#f0f6fc" font-size="15" font-weight="600" text-anchor="middle">임시 복원 검증</text>
-  <text x="833" y="723" fill="#f0f6fc" font-size="15" font-weight="600" text-anchor="middle">최신본 지정</text>
-  <path d="M391 717h20m-6 -5 6 5-6 5" fill="none" stroke="#8b9aab" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M557 717h20m-6 -5 6 5-6 5" fill="none" stroke="#8b9aab" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M731 717h20m-6 -5 6 5-6 5" fill="none" stroke="#8b9aab" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="410" viewBox="0 0 1000 410" role="img" aria-labelledby="title-architecture-ko-dark desc-architecture-ko-dark" font-family="Pretendard, 'Pretendard Variable', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'Malgun Gothic', Arial, sans-serif">
+  <title id="title-architecture-ko-dark">기억 폴더의 핵심 네 가지</title>
+  <desc id="desc-architecture-ko-dark">traces/에는 원기록, memories/에는 검토한 노트가 있어요. COMPASS.md는 지금 확인할 일, ATLAS.md는 활성 노트의 목차를 보여줘요.</desc>
+  <rect x="0" y="0" width="1000" height="410" rx="0" fill="#0D1117" />
+  <text x="53" y="67" text-anchor="start" font-size="36" font-weight="700" letter-spacing="-1.26" fill="#F0F3FA">기억 폴더의 핵심 네 가지</text>
+  <g transform="translate(155 218)">
+    <g transform="translate(0 0)">
+      <path d="M-68 -35Q-68 -46 -56 -46H-21L-7 -32H55Q68 -32 68 -19V32Q68 46 54 46H-54Q-68 46 -68 32Z" fill="#9472F8" stroke-linejoin="round" stroke-linecap="round" />
+      <rect x="-56" y="-24" width="110" height="58" rx="6" fill="#141A26" />
+      <path d="M-42 -10H-12" fill="none" stroke="#947EE3" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+      <path d="M-72 -4Q-74 -14 -62 -14H62Q74 -14 72 -4L65 39Q64 47 53 47H-53Q-64 47 -65 39Z" fill="#473A71" stroke="#9176D1" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />
+    </g>
+    <path d="M-21 12L0 2 21 12 0 22Z" fill="#B89AFF" stroke-linejoin="round" stroke-linecap="round" />
+    <path d="M-19 22L0 32 19 22" fill="none" stroke="#B89AFF" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <text x="155" y="316" text-anchor="middle" font-size="25" font-weight="700" letter-spacing="-0.88" fill="#F0F3FA">기억 저장소</text>
+  <path d="M255 219H300 M330 130H376 M330 206H376 M330 282H376 M330 358H376 M330 130Q312 130 312 148V340Q312 358 330 358 M312 206H330M312 282H330 M300 219H312" fill="none" stroke="#77859F" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" />
+  <g transform="translate(414 130) scale(0.345) rotate(0)">
+    <path d="M-68 -35Q-68 -46 -56 -46H-21L-7 -32H55Q68 -32 68 -19V32Q68 46 54 46H-54Q-68 46 -68 32Z" fill="#9472F8" stroke-linejoin="round" stroke-linecap="round" />
+    <rect x="-56" y="-24" width="110" height="58" rx="6" fill="#141A26" />
+    <path d="M-42 -10H-12" fill="none" stroke="#947EE3" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+    <path d="M-72 -4Q-74 -14 -62 -14H62Q74 -14 72 -4L65 39Q64 47 53 47H-53Q-64 47 -65 39Z" fill="#473A71" stroke="#9176D1" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <text x="465" y="139" text-anchor="start" font-size="26" font-weight="700" letter-spacing="-0.47" fill="#B89AFF">traces/</text>
+  <text x="680" y="138" text-anchor="start" font-size="23" font-weight="500" letter-spacing="-0.81" fill="#B7C1D2">에이전트가 남긴 원기록</text>
+  <g transform="translate(414 206) scale(0.345) rotate(0)">
+    <path d="M-68 -35Q-68 -46 -56 -46H-21L-7 -32H55Q68 -32 68 -19V32Q68 46 54 46H-54Q-68 46 -68 32Z" fill="#9472F8" stroke-linejoin="round" stroke-linecap="round" />
+    <rect x="-56" y="-24" width="110" height="58" rx="6" fill="#141A26" />
+    <path d="M-42 -10H-12" fill="none" stroke="#947EE3" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+    <path d="M-72 -4Q-74 -14 -62 -14H62Q74 -14 72 -4L65 39Q64 47 53 47H-53Q-64 47 -65 39Z" fill="#473A71" stroke="#9176D1" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <text x="465" y="215" text-anchor="start" font-size="26" font-weight="700" letter-spacing="-0.47" fill="#B89AFF">memories/</text>
+  <text x="680" y="214" text-anchor="start" font-size="23" font-weight="500" letter-spacing="-0.81" fill="#B7C1D2">검토를 마친 주제별 노트</text>
+  <g transform="translate(414 282) scale(0.454) rotate(0)">
+    <g transform="translate(0 0)">
+      <rect x="-30" y="-38" width="60" height="76" rx="8" fill="#141A26" stroke="#F0F3FA" stroke-width="2.5" />
+      <path d="M-16 -17H2 M-16 -3H15 M-16 10H10" fill="none" stroke="#F0F3FA" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round" />
+    </g>
+  </g>
+  <text x="465" y="291" text-anchor="start" font-size="26" font-weight="700" letter-spacing="-0.47" fill="#F0F3FA">COMPASS.md</text>
+  <text x="680" y="290" text-anchor="start" font-size="23" font-weight="500" letter-spacing="-0.81" fill="#B7C1D2">지금 확인할 일</text>
+  <g transform="translate(414 358) scale(0.454) rotate(0)">
+    <g transform="translate(0 0)">
+      <rect x="-30" y="-38" width="60" height="76" rx="8" fill="#141A26" stroke="#F0F3FA" stroke-width="2.5" />
+      <path d="M-16 -17H2 M-16 -3H15 M-16 10H10" fill="none" stroke="#F0F3FA" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round" />
+    </g>
+  </g>
+  <text x="465" y="367" text-anchor="start" font-size="26" font-weight="700" letter-spacing="-0.47" fill="#F0F3FA">ATLAS.md</text>
+  <text x="680" y="366" text-anchor="start" font-size="23" font-weight="500" letter-spacing="-0.81" fill="#B7C1D2">활성 노트의 목차</text>
 </svg>

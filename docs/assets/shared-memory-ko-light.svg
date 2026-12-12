@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="412" viewBox="0 0 1000 412" role="img" aria-labelledby="title-shared-memory-ko-light desc-shared-memory-ko-light" font-family="Pretendard, 'Pretendard Variable', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'Malgun Gothic', Arial, sans-serif">
+  <title id="title-shared-memory-ko-light">새 대화에서도 이어지는 기억</title>
+  <desc id="desc-shared-memory-ko-light">기획 에이전트가 금요일에 API 초안을 검토한다고 저장해요. 새 대화에서 개발 에이전트가 같은 기록을 찾아 금요일이라고 답해요.</desc>
+  <rect x="0" y="0" width="1000" height="412" rx="0" fill="#FFFFFF" />
+  <text x="54" y="74" text-anchor="start" font-size="36" font-weight="700" letter-spacing="-1.26" fill="#1C2230">새 대화에서도 이어지는 기억</text>
+  <path d="M54 106H946" fill="none" stroke="#E8E8ED" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" />
+  <g transform="translate(77 164)">
+    <circle cx="0" cy="0" r="21" fill="#F0F1F5" />
+    <path d="M-8 4L4 -8Q6 -10 8 -8L9 -7Q11 -5 9 -3L-3 9-10 10Z M1 -5L6 0" fill="none" stroke="#636A79" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <text x="113" y="172" text-anchor="start" font-size="21" font-weight="600" letter-spacing="-0.74" fill="#636A79">기획 에이전트가 저장한 일정</text>
+  <g transform="translate(591 164)">
+    <circle cx="0" cy="0" r="21" fill="#F3F0FF" />
+    <path d="M-4 -6L-10 0-4 6 M4 -6L10 0 4 6 M2 -9L-2 9" fill="none" stroke="#7040E8" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <text x="627" y="172" text-anchor="start" font-size="21" font-weight="600" letter-spacing="-0.74" fill="#636A79">개발 에이전트와의 새 대화</text>
+  <rect x="54" y="213" width="380" height="142" rx="16" fill="#F7F8FA" />
+  <rect x="80" y="246" width="74" height="76" rx="12" fill="#fff" stroke="#E0E3E9" stroke-width="1.6" />
+  <path d="M80 269V258Q80 246 92 246H142Q154 246 154 258V269Z" fill="#E7DFFF" stroke-linejoin="round" stroke-linecap="round" />
+  <path d="M100 240V254M134 240V254" fill="none" stroke="#7040E8" stroke-width="4.6" stroke-linejoin="round" stroke-linecap="round" />
+  <path d="M80 269H154" fill="none" stroke="#E0E3E9" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round" />
+  <path d="M102 294L113 305 132 284" fill="none" stroke="#7040E8" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" />
+  <text x="185" y="276" text-anchor="start" font-size="25" font-weight="700" letter-spacing="-0.88" fill="#1C2230">API 초안 검토</text>
+  <text x="185" y="311" text-anchor="start" font-size="23" font-weight="700" letter-spacing="-0.81" fill="#7040E8">금요일</text>
+  <path d="M449 284H548" fill="none" stroke="#9473D3" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="3 6" />
+  <circle cx="499" cy="284" r="23" fill="#F3F0FF" />
+  <path d="M485 281L499 274 513 281 499 288Z" fill="#7040E8" stroke-linejoin="round" stroke-linecap="round" />
+  <path d="M486 288L499 295 512 288" fill="none" stroke="#7040E8" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" />
+  <path d="M541 277L548 284 541 291" fill="none" stroke="#7040E8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />
+  <rect x="647" y="211" width="299" height="60" rx="18" fill="#F3F4F6" />
+  <path d="M922 261Q932 271 951 271Q941 263 943 248" fill="#F3F4F6" stroke-linejoin="round" stroke-linecap="round" />
+  <text x="796" y="250" text-anchor="middle" font-size="23" font-weight="600" letter-spacing="-0.81" fill="#1C2230">API 초안 검토가 언제지?</text>
+  <rect x="570" y="294" width="182" height="62" rx="18" fill="#F1EBFF" />
+  <path d="M597 345Q579 357 563 356Q574 347 571 336" fill="#F1EBFF" stroke-linejoin="round" stroke-linecap="round" />
+  <text x="661" y="334" text-anchor="middle" font-size="24" font-weight="700" letter-spacing="-0.84" fill="#7040E8">금요일이에요.</text>
+</svg>

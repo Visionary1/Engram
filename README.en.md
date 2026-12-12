@@ -4,11 +4,13 @@
 
 **Engram lets AI agents save and search shared memories in one folder on your computer.**
 
-> **Today, with a planning agent** “Remember that we'll review the API draft on Friday.”<br>
-> **Tomorrow, in a new chat with a coding agent** “When are we reviewing the API draft?”<br>
-> **Coding agent** “Friday.”
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shared-memory-en-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/shared-memory-en-light.svg">
+  <img alt="A planning agent saves Friday as the API draft review date. In a new chat, a coding agent finds the record and answers Friday." src="docs/assets/shared-memory-en-light.svg" width="100%">
+</picture>
 
-Connect both agents to the same memory folder, called a vault. The coding agent can then look up the planning agent's record. Only what you or an agent saves goes into the vault.
+Connect both agents to the same memory folder, called a vault. The coding agent can then look up the review date saved by the planning agent. Only what you or an agent saves goes into the vault.
 
 - **Search right away.** Find new records by keyword before anyone reviews them.
 - **Write in parallel.** Each agent adds a separate file. One designated writer reviews the evidence and updates shared notes.
@@ -19,6 +21,15 @@ Connect both agents to the same memory folder, called a vault. The coding agent 
 ## What does a memory vault look like?
 
 Keep the Engram source code and your memories in separate folders. The memory folder (`$VAULT`) holds both the **original records** agents save and the **canonical notes** they use as a shared reference after review.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-en-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-en-light.svg">
+  <img alt="The vault holds original records in traces/ and reviewed notes in memories/. COMPASS.md lists current priorities and ATLAS.md indexes active notes." src="docs/assets/architecture-en-light.svg" width="100%">
+</picture>
+
+<details>
+<summary>See the full vault layout</summary>
 
 ```text
 $VAULT/
@@ -37,6 +48,8 @@ $VAULT/
 
 In a new vault, the quickstart creates empty `projects/`, `fresh/`, and `settled/` folders. The first capture adds a JSON file under `traces/fresh/`. Building the search index creates `.index/engram.db`. Only after review would the writer create a note such as `memories/projects/api-review.md`.
 
+</details>
+
 ### How `COMPASS.md` and `ATLAS.md` differ
 
 - **What needs attention?** The designated writer keeps priorities and open questions in `COMPASS.md`. If two records disagree about Friday versus Monday, the writer flags the question here.
@@ -44,21 +57,21 @@ In a new vault, the quickstart creates empty `projects/`, `fresh/`, and `settled
 
 ---
 
-## How one record moves from capture to canonical note
+## How new records become shared notes
 
-Follow the Friday review through the vault.
+When the planning agent saves the API draft review date, Engram adds a file to `traces/fresh/`. The coding agent can find it right away.
+
+During **Dreaming**, one designated agent checks the evidence and decides what belongs in shared notes. Run [the daily Dreaming prompt](templates/dreaming-routine-prompt.md) manually or schedule it in your agent runner.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-en-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-en-light.svg">
-  <img alt="Agents search fresh traces alongside canonical notes in Engram. One writer checks evidence, updates notes and flags uncertain records for review. Readers can page through long records. Optional backups are tested by restoring them." src="docs/assets/architecture-en-light.svg" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dreaming-en-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/dreaming-en-light.svg">
+  <img alt="New records are searchable immediately. During Dreaming one agent checks the evidence, updates notes with verified routine information and flags uncertain or high-stakes records for human review." src="docs/assets/dreaming-en-light.svg" width="100%">
 </picture>
 
-1. **Capture.** The planning agent saves the review date in a new file under `traces/fresh/`. Existing notes stay untouched.
-2. **Search.** The coding agent can find the record by searching for the API draft before review. It can skim summaries and open only the originals it needs.
-3. **Review.** The designated writer checks the evidence, adds the date to the project note and links the original record by ID. Uncertain, conflicting or high-stakes records go under `Needs Confirmation` in `COMPASS.md` for human review. The writer moves reviewed originals unchanged to `traces/settled/` and commits them alongside the updated notes in Git.
-
-The third step is **Dreaming**. Run it manually or schedule one designated writer to follow [the daily Dreaming prompt](templates/dreaming-routine-prompt.md). Installing Engram does not schedule it.
+1. **Check the evidence.** The designated agent compares new records with existing notes to see who set the date and why.
+2. **Update the note or flag a question.** If the evidence confirms Friday, the agent adds the date and the original record ID to the project note. Uncertain, conflicting or high-stakes records go under `Needs Confirmation` in `COMPASS.md` for human review.
+3. **Keep the originals.** The agent moves reviewed records unchanged from `traces/fresh/` to `traces/settled/`, rebuilds `ATLAS.md`, checks for missing records and commits the originals and updated notes together in Git.
 
 ---
 
@@ -111,6 +124,12 @@ If you save the same sentence again and see `"deduped": true`, Engram has recogn
 ### Step 2: Connect your AI agents (MCP)
 
 MCP (Model Context Protocol) lets AI agents invoke Engram's local read and capture tools directly. Replace both absolute paths below with your virtual environment `engram` executable and vault directory, and set `--mode` to `ro` (read and search), `capture` (add ordinary traces), or `rw` (also record decisions and high-stakes traces).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mcp-en-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/mcp-en-light.svg">
+  <img alt="Planning and coding tools each use a local Engram MCP server to access the same vault." src="docs/assets/mcp-en-light.svg" width="100%">
+</picture>
 
 **OpenBot** local MCP server configuration:
 

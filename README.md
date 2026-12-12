@@ -4,11 +4,13 @@
 
 **Engram은 여러 AI 에이전트가 내 컴퓨터의 한 폴더에 기억을 남기고 함께 찾아 쓰는 도구예요.**
 
-> **오늘, 기획 에이전트에게** “API 초안은 금요일에 검토한다고 기록해 줘.”<br>
-> **내일, 개발 에이전트와 새 대화에서** “API 초안 검토가 언제지?”<br>
-> **개발 에이전트** “금요일이에요.”
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shared-memory-ko-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/shared-memory-ko-light.svg">
+  <img alt="기획 에이전트가 금요일에 API 초안을 검토한다고 저장해요. 새 대화에서 개발 에이전트가 같은 기록을 찾아 금요일이라고 답해요." src="docs/assets/shared-memory-ko-light.svg" width="100%">
+</picture>
 
-두 에이전트를 같은 기억 저장소에 연결하면 개발 에이전트가 기획 에이전트의 기록을 검색해 답할 수 있어요. 대화에서 따로 저장한 내용만 공유해요.
+기획 에이전트가 남긴 일정을 개발 에이전트가 찾으려면 둘을 같은 기억 폴더에 연결하세요. 대화에서 따로 저장한 내용만 공유해요.
 
 - **바로 찾을 수 있어요.** 새 기록은 정리하기 전에도 단어로 검색할 수 있어요.
 - **여러 에이전트가 동시에 기록할 수 있어요.** 각자 별도 파일에 메모를 남기고 한 명이 검토해 공통 노트에 반영해요.
@@ -19,6 +21,15 @@
 ## 기억 저장소는 어떻게 생겼나요?
 
 프로그램을 설치하는 소스 폴더와 기억을 보관하는 폴더는 따로 둬요. 아래에서 `$VAULT`는 기억을 보관하는 폴더예요. 에이전트가 처음 남긴 메모를 `원기록`, 검토를 거쳐 공통 기준이 된 노트를 `정본`이라고 불러요.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-ko-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-ko-light.svg">
+  <img alt="traces/에는 원기록, memories/에는 검토한 노트가 있어요. COMPASS.md는 지금 확인할 일, ATLAS.md는 활성 노트의 목차를 보여줘요." src="docs/assets/architecture-ko-light.svg" width="100%">
+</picture>
+
+<details>
+<summary>실제 폴더 구조 전체 보기</summary>
 
 ```text
 $VAULT/
@@ -37,6 +48,8 @@ $VAULT/
 
 아래 예제로 새 저장소를 만들면 `projects/`와 두 원기록 폴더는 비어 있어요. 첫 기록을 저장하면 `traces/fresh/`에 JSON 파일이 생기고 색인을 만들면 `.index/engram.db`가 생겨요. 검토를 거친 뒤에야 `memories/projects/api-review.md` 같은 노트를 작성해요.
 
+</details>
+
 ### `COMPASS.md`와 `ATLAS.md`는 어떻게 다른가요?
 
 - **지금 뭘 확인해야 하지?** 정리를 맡은 에이전트가 `COMPASS.md`에 우선순위와 확인할 일을 적어 둬요. 검토 날짜가 금요일인지 월요일인지 기록이 엇갈리면 여기에 질문을 남겨요.
@@ -44,21 +57,21 @@ $VAULT/
 
 ---
 
-## 한 건의 기록은 어떻게 저장되고 정리되나요?
+## 새 기록이 공통 노트가 되기까지
 
-금요일 검토 일정을 예로 들어 볼게요.
+기획 에이전트가 API 초안 검토 일정을 저장하면 `traces/fresh/`에 새 파일이 생겨요. 개발 에이전트는 이 기록을 바로 검색할 수 있어요.
+
+`Dreaming`은 전담 에이전트 한 명이 근거를 확인해 공통 노트에 반영할 내용을 정하는 과정이에요. [일일 정리 프롬프트](templates/dreaming-routine-prompt.md)를 직접 실행하거나 에이전트 도구에서 원하는 시간에 예약하세요.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-ko-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-ko-light.svg">
-  <img alt="Engram에서 여러 에이전트가 새 기록을 추가하고 정본과 함께 검색합니다. 전담 작성자는 근거를 검증해 정본에 반영하거나 확인을 기다립니다. 긴 원문은 이어 읽을 수 있고 선택형 백업은 복원 시험을 거칩니다." src="docs/assets/architecture-ko-light.svg" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dreaming-ko-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/dreaming-ko-light.svg">
+  <img alt="새 기록은 바로 검색할 수 있어요. Dreaming에서 전담 에이전트가 근거를 검토해 일반 기록은 확인 후 노트에 반영하고 불확실하거나 중요한 기록은 사람이 확인하도록 남겨요." src="docs/assets/dreaming-ko-light.svg" width="100%">
 </picture>
 
-1. **기록.** 기획 에이전트가 일정 한 건을 `traces/fresh/`에 저장해요. 이때 기존 노트는 그대로 두고 새 파일을 만들어요.
-2. **검색.** 개발 에이전트가 API 초안을 검색하면 검토를 기다리는 기록도 찾을 수 있어요. 요약을 훑고 필요한 원문만 읽으면 돼요.
-3. **정리.** 전담 작성자가 근거를 확인해 일정을 프로젝트 노트에 적고 원기록 ID를 남겨요. 근거가 엇갈리거나 중요한 판단이 필요하면 `COMPASS.md`의 `Needs Confirmation`에 올려 사람이 확인하게 해요. 검토한 원기록은 그대로 `traces/settled/`로 옮기고 변경한 노트와 함께 Git에 커밋해요.
-
-세 번째 단계가 `Dreaming`이에요. 직접 실행하거나 전담 작성자 한 명에게 [일일 정리 프롬프트](templates/dreaming-routine-prompt.md)를 맡기고 실행 일정을 설정하세요. 설치만으로는 정리가 시작되지 않아요.
+1. **근거를 대조해요.** 새 기록을 기존 노트와 비교해 누가 어떤 근거로 일정을 정했는지 확인해요.
+2. **반영하거나 확인을 기다려요.** 금요일로 확정한 근거가 있으면 프로젝트 노트에 일정과 원기록 ID를 남겨요. 근거가 불분명하거나 기록이 엇갈리거나 중요한 판단이 필요하면 `COMPASS.md`의 `Needs Confirmation`에 질문을 남겨 사람이 확인하게 해요.
+3. **원본을 보관해요.** 검토한 원기록은 `traces/fresh/`에서 `traces/settled/`로 그대로 옮겨요. `ATLAS.md`를 갱신하고 누락이 없는지 검사한 뒤 변경한 노트와 함께 Git에 커밋해요.
 
 ---
 
@@ -111,6 +124,12 @@ engram --vault "$VAULT" --no-embed lint
 ### 2단계: AI 에이전트와 연결하기 (MCP)
 
 MCP(Model Context Protocol)는 AI 에이전트가 로컬 프로그램의 도구를 직접 호출할 수 있게 연결하는 표준 규약이에요. 아래 설정에서 두 절대경로를 실제 가상환경의 `engram` 실행 파일 경로와 기억 저장소 경로로 바꿔 등록하세요. 권한 모드는 `--mode` 뒤에 `ro`(읽기 및 검색), `capture`(일반 기록 추가), `rw`(결정 및 중요 기록 추가) 중 하나를 고르면 돼요.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mcp-ko-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/mcp-ko-light.svg">
+  <img alt="기획 도구와 개발 도구가 각자의 Engram MCP 서버를 통해 같은 로컬 기억 폴더에 연결돼요." src="docs/assets/mcp-ko-light.svg" width="100%">
+</picture>
 
 **OpenBot** 로컬 MCP 서버 설정:
 

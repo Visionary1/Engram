@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420" role="img" aria-labelledby="title-dreaming-en-dark desc-dreaming-en-dark" font-family="Pretendard, 'Pretendard Variable', Arial, 'Liberation Sans', sans-serif">
+  <title id="title-dreaming-en-dark">How Dreaming reviews new records</title>
+  <desc id="desc-dreaming-en-dark">New records are searchable immediately. During Dreaming one agent checks the evidence, updates notes with verified routine information and flags uncertain or high-stakes records for human review.</desc>
+  <defs>
+    <linearGradient id="night-dreaming-en-dark" x1="0" x2=".8" y1="0" y2="1">
+      <stop stop-color="#9063FF" />
+      <stop offset="1" stop-color="#5320C3" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1000" height="420" rx="0" fill="#0D1117" />
+  <text x="52" y="68" text-anchor="start" font-size="35" font-weight="700" letter-spacing="-1.085" fill="#F0F3FA">Search right away. Review before updating notes.</text>
+  <g transform="translate(124 210) scale(1) rotate(-16)">
+    <rect x="-31" y="-40" width="62" height="80" rx="9" fill="#161E2A" stroke="#8291AF" stroke-width="2.8" />
+    <path d="M-15 -19H0M-15 -4H15M-15 11H9" fill="none" stroke="#8291AF" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <g transform="translate(146 209)">
+    <rect x="-31" y="-40" width="62" height="80" rx="9" fill="#161E2A" stroke="#F0F3FA" stroke-width="2.8" />
+    <path d="M-15 -19H0M-15 -4H15M-15 11H9" fill="none" stroke="#F0F3FA" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <circle cx="174" cy="234" r="20" fill="#2A2446" />
+  <circle cx="172" cy="232" r="9" fill="#161E2A" stroke="#B89AFF" stroke-width="3" />
+  <path d="M179 239l8 8" fill="none" stroke="#B89AFF" stroke-width="3.8" stroke-linejoin="round" stroke-linecap="round" />
+  <text x="142" y="313" text-anchor="middle" font-size="27" font-weight="700" letter-spacing="-0.837" fill="#F0F3FA">New record</text>
+  <text x="142" y="349" text-anchor="middle" font-size="22" font-weight="500" letter-spacing="-0.682" fill="#BDCADC">Searchable now</text>
+  <path d="M232 211H342" fill="none" stroke="#8594AC" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" />
+  <g transform="translate(342 211)">
+    <path d="M-9 -9L0 0-9 9" fill="none" stroke="#8594AC" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <g transform="translate(438 210)">
+    <circle cx="0" cy="0" r="66" fill="#2A2446" />
+    <circle cx="0" cy="0" r="56" fill="url(#night-dreaming-en-dark)" />
+    <path d="M-5 -34A35 35 0 1 0 32 11A31 31 0 0 1-5 -34Z" fill="#FFFFFF" stroke-linejoin="round" stroke-linecap="round" />
+    <g transform="translate(15 -15)">
+      <path d="M0 -13Q2 -2 12 0Q2 2 0 13Q-2 2-12 0Q-2-2 0-13Z" fill="#E5D9FF" stroke-linejoin="round" stroke-linecap="round" />
+    </g>
+    <g transform="translate(32 -31) scale(0.48) rotate(0)">
+      <path d="M0 -13Q2 -2 12 0Q2 2 0 13Q-2 2-12 0Q-2-2 0-13Z" fill="#E5D9FF" stroke-linejoin="round" stroke-linecap="round" />
+    </g>
+    <g transform="translate(-23 13) scale(0.42) rotate(0)">
+      <path d="M0 -13Q2 -2 12 0Q2 2 0 13Q-2 2-12 0Q-2-2 0-13Z" fill="#B095FC" stroke-linejoin="round" stroke-linecap="round" />
+    </g>
+  </g>
+  <text x="438" y="313" text-anchor="middle" font-size="30" font-weight="700" letter-spacing="-0.930" fill="#B89AFF">Dreaming</text>
+  <text x="438" y="349" text-anchor="middle" font-size="20" font-weight="600" letter-spacing="-0.682" fill="#BDCADC">One agent reviews sources</text>
+  <path d="M525 211H568Q590 211 590 189V173Q590 151 612 151H660" fill="none" stroke="#B89AFF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+  <path d="M568 211Q590 211 590 233V295Q590 317 612 317H660" fill="none" stroke="#8594AC" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+  <circle cx="568" cy="211" r="4.5" fill="#B89AFF" />
+  <g transform="translate(660 151)">
+    <path d="M-9 -9L0 0-9 9" fill="none" stroke="#B89AFF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <g transform="translate(660 317)">
+    <path d="M-9 -9L0 0-9 9" fill="none" stroke="#8594AC" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <rect x="681" y="94" width="275" height="114" rx="16" fill="#2A2446" />
+  <text x="708" y="139" text-anchor="start" font-size="19" font-weight="500" letter-spacing="-0.620" fill="#BDCADC">Verified, routine record</text>
+  <circle cx="724" cy="172" r="18" fill="#B89AFF" />
+  <g transform="translate(724 172)">
+    <path d="M-8 0L-2 6 9 -6" fill="none" stroke="#161E2A" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <text x="757" y="181" text-anchor="start" font-size="24" font-weight="700" letter-spacing="-0.744" fill="#D1BCFF">Update notes</text>
+  <rect x="681" y="260" width="275" height="114" rx="16" fill="#1C2432" />
+  <text x="708" y="305" text-anchor="start" font-size="19" font-weight="500" letter-spacing="-0.620" fill="#BDCADC">Unclear or high-stakes</text>
+  <circle cx="724" cy="338" r="18" fill="#161E2A" stroke="#BDCADC" stroke-width="2.7" />
+  <text x="724" y="347" text-anchor="middle" font-size="24" font-weight="700" letter-spacing="-0.744" fill="#BDCADC">?</text>
+  <text x="757" y="347" text-anchor="start" font-size="24" font-weight="700" letter-spacing="-0.744" fill="#F0F3FA">Human review</text>
+</svg>

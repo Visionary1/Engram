@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="396" viewBox="0 0 1000 396" role="img" aria-labelledby="title-mcp-ko-light desc-mcp-ko-light" font-family="Pretendard, 'Pretendard Variable', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'Malgun Gothic', Arial, sans-serif">
+  <title id="title-mcp-ko-light">서로 다른 AI 도구를 한 폴더에 연결해요</title>
+  <desc id="desc-mcp-ko-light">기획 도구와 개발 도구가 각자의 Engram MCP 서버를 통해 같은 로컬 기억 폴더에 연결돼요.</desc>
+  <rect x="0" y="0" width="1000" height="396" rx="0" fill="#fff" />
+  <text x="53" y="67" text-anchor="start" font-size="36" font-weight="700" letter-spacing="-1.26" fill="#1C2230">서로 다른 AI 도구를 한 폴더에 연결해요</text>
+  <g transform="translate(101 157) scale(0.65) rotate(0)">
+    <circle cx="0" cy="0" r="64" fill="#F1F3F7" />
+    <path d="M0 -26V-41" fill="none" stroke="#1C2230" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+    <circle cx="0" cy="-43" r="5" fill="#1C2230" />
+    <rect x="-46" y="-11" width="92" height="26" rx="8" fill="#1C2230" />
+    <rect x="-38.8" y="-29" width="77.6" height="64" rx="23" fill="#fff" stroke="#1C2230" stroke-width="3" />
+    <rect x="-29" y="-17" width="58" height="33" rx="13" fill="#1C2230" />
+    <rect x="-16" y="-7" width="6.5" height="13" rx="3" fill="#fff" />
+    <rect x="10" y="-7" width="6.5" height="13" rx="3" fill="#fff" />
+    <path d="M-6 25H6" fill="none" stroke="#1C2230" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <text x="164" y="165" text-anchor="start" font-size="24" font-weight="700" letter-spacing="-0.84" fill="#1C2230">기획 도구</text>
+  <path d="M286 157H353" fill="none" stroke="#828DA1" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+  <rect x="353" y="123" width="241" height="68" rx="13" fill="#F3F0FF" />
+  <text x="474" y="166" text-anchor="middle" font-size="25" font-weight="700" letter-spacing="-0.88" fill="#7040E8">Engram MCP</text>
+  <g transform="translate(101 303) scale(0.65) rotate(0)">
+    <circle cx="0" cy="0" r="64" fill="#F3F0FF" />
+    <path d="M-38 -7Q-38 -38 0 -38T38 -7V16Q38 34 20 34H-20Q-38 34-38 16Z" fill="#fff" stroke="#1C2230" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round" />
+    <path d="M-30 -6Q-30 -15 -18 -15H18Q30 -15 30 -6V9Q30 21 18 21H-18Q-30 21-30 9Z" fill="#1C2230" stroke-linejoin="round" stroke-linecap="round" />
+    <path d="M-12 -2L-19 3-12 8M12 -2L19 3 12 8M3 -5L-3 11" fill="none" stroke="#fff" stroke-width="3.1" stroke-linejoin="round" stroke-linecap="round" />
+    <path d="M-42 1V-6C-42 -57 42 -57 42 -6V1" fill="none" stroke="#1C2230" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+    <rect x="-48" y="-5" width="11" height="26" rx="5" fill="#7040E8" stroke="#1C2230" stroke-width="2" />
+    <rect x="37" y="-5" width="11" height="26" rx="5" fill="#7040E8" stroke="#1C2230" stroke-width="2" />
+  </g>
+  <text x="164" y="311" text-anchor="start" font-size="24" font-weight="700" letter-spacing="-0.84" fill="#1C2230">개발 도구</text>
+  <path d="M286 303H353" fill="none" stroke="#828DA1" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+  <rect x="353" y="269" width="241" height="68" rx="13" fill="#F3F0FF" />
+  <text x="474" y="312" text-anchor="middle" font-size="25" font-weight="700" letter-spacing="-0.88" fill="#7040E8">Engram MCP</text>
+  <path d="M594 157H646Q674 157 674 185V202Q674 230 702 230H752M594 303H646Q674 303 674 275V258Q674 230 702 230" fill="none" stroke="#7040E8" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+  <circle cx="703" cy="230" r="5" fill="#7040E8" />
+  <g transform="translate(855 219) scale(1.05) rotate(0)">
+    <g transform="translate(0 0)">
+      <path d="M-68 -35Q-68 -46 -56 -46H-21L-7 -32H55Q68 -32 68 -19V32Q68 46 54 46H-54Q-68 46 -68 32Z" fill="#8B69EE" stroke-linejoin="round" stroke-linecap="round" />
+      <rect x="-56" y="-24" width="110" height="58" rx="6" fill="#fff" />
+      <path d="M-42 -10H-12" fill="none" stroke="#D2C2FF" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
+      <path d="M-72 -4Q-74 -14 -62 -14H62Q74 -14 72 -4L65 39Q64 47 53 47H-53Q-64 47 -65 39Z" fill="#DED3FF" stroke="#BFAAFB" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />
+    </g>
+    <path d="M-21 12L0 2 21 12 0 22Z" fill="#7040E8" stroke-linejoin="round" stroke-linecap="round" />
+    <path d="M-19 22L0 32 19 22" fill="none" stroke="#7040E8" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
+  <text x="855" y="332" text-anchor="middle" font-size="25" font-weight="700" letter-spacing="-0.88" fill="#1C2230">같은 기억 폴더</text>
+</svg>
